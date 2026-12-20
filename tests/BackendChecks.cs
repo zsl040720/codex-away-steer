@@ -58,6 +58,42 @@ namespace CodexAwaySteer
         }
 
         [STAThread]
+        // 托管状态和代选记录：格式要和 hooks\away_hook.py 对得上
+        static void CheckAwayState(string dir)
+        {
+            AwayState.Init(dir);
+            var since = DateTime.Now.AddMinutes(-5);
+            AwayState.Write(true, LockStyle.Dark, since);
+            var st = new System.Web.Script.Serialization.JavaScriptSerializer()
+                .DeserializeObject(File.ReadAllText(Path.Combine(dir, "state.json"))) as Dictionary<string, object>;
+            long beat = Convert.ToInt64(st["heartbeat"]);
+            long now = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+            Check(st["hosting"] is bool && (bool)st["hosting"] && (string)st["style"] == "dark" && Math.Abs(now - beat) < 5000,
+                "托管状态文件：hosting=true、毫秒心跳是现在");
+            AwayState.Clear();
+            st = new System.Web.Script.Serialization.JavaScriptSerializer()
+                .DeserializeObject(File.ReadAllText(Path.Combine(dir, "state.json"))) as Dictionary<string, object>;
+            Check(st["hosting"] is bool && !(bool)st["hosting"], "解锁后状态改回没在托管");
+
+            Directory.CreateDirectory(AwayState.DecisionsDir);
+            Func<DateTime, string> iso = t => t.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+            File.WriteAllText(Path.Combine(AwayState.DecisionsDir, DateTime.Now.ToString("yyyy-MM-dd") + ".jsonl"),
+                "{\"time\":\"" + iso(since.AddMinutes(-10)) + "\",\"kind\":\"chosen\",\"question\":\"托管前的旧记录\",\"chosen\":\"甲\"}\n" +
+                "坏行\n" +
+                "{\"time\":\"" + iso(since.AddMinutes(1)) + "\",\"kind\":\"chosen\",\"project\":\"D:\\\\X\",\"session\":\"会话\",\"question\":\"选哪个\",\"options\":[\"甲\",\"乙\"],\"chosen\":\"甲\",\"reason\":\"好撤回\",\"undo\":\"改成乙\"}\n" +
+                "{\"time\":\"" + iso(since.AddMinutes(2)) + "\",\"kind\":\"pending\",\"question\":\"进游戏实测\",\"undo\":\"等用户回来做\"}\n",
+                new System.Text.UTF8Encoding(false));
+            var items = AwayState.Read(since);
+            Check(items.Count == 2 && !items[0].Pending && items[0].Options.Count == 2 && items[0].Project == "D:\\X" && items[1].Pending,
+                "读回代选记录：托管前的旧记录和坏行都跳过");
+            Check(AwayState.CountText(items) == "替你做了 1 个选择，有 1 件事等你" && AwayState.CountText(new List<AwayState.Item>()) == "",
+                "面板上的计数文字");
+            var file = AwayState.WriteSummary(since, items);
+            var text = File.ReadAllText(file);
+            Check(text.Contains("【等你回来做（1）】") && text.Contains("进游戏实测") && text.Contains("选项：甲 / 乙　→ 选了：甲") &&
+                text.Contains("想改回去：改成乙") && !text.Contains("托管前的旧记录"), "汇总文件写清选项、选了哪个、怎么改回去");
+        }
+
         static int Main(string[] args)
         {
             Console.OutputEncoding = new System.Text.UTF8Encoding(false);
@@ -118,6 +154,7 @@ namespace CodexAwaySteer
             Log.Write("合成对话\r\n第二行  已送出 1 条");
             Check(!File.Exists(name(7)) && File.Exists(name(6)) && File.Exists(other) &&
                 File.ReadAllLines(Log.TodayFile).Length == 1, "七天边界、保留非本程序日志、单行写入");
+            CheckAwayState(Path.Combine(dir, "away"));
             return 0;
         }
     }

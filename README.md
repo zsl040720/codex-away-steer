@@ -24,6 +24,26 @@
 - **等确认提示**：有对话在等你批准命令时，解锁面板上会提示。工具不会替你点「允许」或「拒绝」。
 - **记录**：只记时间、对话名和结果，不记消息内容，保留 7 天。
 
+## 和 Claude Code 联动（可选）
+
+托管时，托管工具每 5 秒更新一次 `%LOCALAPPDATA%\CodexAwaySteer\state.json`（`hosting` 加毫秒心跳）。装上 `hooks\` 里的钩子后，Claude Code 就能知道你正在托管，具体效果：
+
+- 要问你的时候不停下来等：普通选择按推荐项自己定；必须你亲手做的事（实机测试、花钱、登录、对外发布、不可逆删除等）先挂起，去做别的。
+- 每个选择和待办记一条，写进 `%LOCALAPPDATA%\CodexAwaySteer\decisions\`。
+- 解锁时提示「托管期间替你做了 N 个选择，有 M 件事等你」，点开能看到汇总：问了什么、有哪几个选项、选了哪个、怎么改回去。
+- 不在托管时，Claude 照常问你。
+
+钩子出问题时一律放行：状态文件读不到、内容坏了、心跳超过 30 秒、钩子自己出错，都当作没在托管，照常提问。托管不算任何授权，权限确认照旧由你来点。
+
+安装和卸载：
+
+```powershell
+python -I .\hooks\install_claude_hooks.py
+python -I .\hooks\install_claude_hooks.py --remove
+```
+
+安装时只往 `~\.claude\settings.json` 里追加两条钩子，已有的钩子不动；装之前的原设置会备份成 `settings.json.away-backup-original`。安装要用真正的 Python，不能用 WindowsApps 里的那个 `python.exe`。
+
 ## 它会碰什么、不会碰什么
 
 - 只点两样东西：Codex 侧栏里的对话名，以及「引导」按钮。命令权限确认、别的按钮、别的程序都不碰。

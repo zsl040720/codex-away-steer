@@ -137,6 +137,7 @@ namespace CodexAwaySteer
         public string Status = "等着排队消息";
         public string KeyHint = "";  // 「也可以按 … 解锁」，按实际设置的快捷键生成；没设快捷键就不显示
         public string Waiting = "";  // 有对话在等你批准时的提示（只提示，不点）
+        public string Decisions = ""; // Claude/Codex 托管期间替你做的选择数，例如「替你做了 2 个选择，有 1 件事等你」
         public LockStyle Style;
 
         Theme theme;
@@ -242,6 +243,7 @@ namespace CodexAwaySteer
                     // 第二行：最近一条 / 当前在干什么
                     var row2 = new RectangleF(row1.Left, row1.Bottom + 6 * s, row1.Width, 20 * s);
                     string line2 = string.IsNullOrEmpty(Last) ? Status : "最近：" + Last + "　·　" + Status;
+                    if (!string.IsNullOrEmpty(Decisions)) line2 = Decisions + "　·　" + Status;
                     Color c2 = theme.Sub;
                     if (!string.IsNullOrEmpty(Waiting)) { line2 = Waiting; c2 = theme.Dark ? Color.FromArgb(240, 190, 90) : Color.FromArgb(176, 110, 0); }
                     Draw.Text(g, line2, small, c2, row2, StringAlignment.Near);
@@ -384,6 +386,7 @@ namespace CodexAwaySteer
         }
 
         public void SetStatus(string s) { panel.Status = s; panel.Kick(); }
+        public void SetDecisions(string s) { s = s ?? ""; if (panel.Decisions == s) return; panel.Decisions = s; panel.Kick(); }
         public void SetWaiting(string s) { if (panel.Waiting == s) return; panel.Waiting = s ?? ""; panel.Kick(); if (!string.IsNullOrEmpty(s)) Wake(); }
 
         void UpdateQuiet()

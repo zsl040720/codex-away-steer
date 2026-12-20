@@ -37,6 +37,8 @@ namespace CodexAwaySteer
         int sent;
         string lastSent;
         DateTime lockedAt;
+        LockStyle lockStyle;
+        string summaryFile; // 上次解锁时写的「托管期间的选择」汇总，点气泡打开
         System.Collections.Generic.List<string> waiting = new System.Collections.Generic.List<string>();
 
         string WaitingText()
@@ -58,6 +60,8 @@ namespace CodexAwaySteer
             this.opts = opts;
             invoker.CreateControl();
             settings = Settings.Load(opts.DataDir);
+            AwayState.Init(opts.DataDir);
+            AwayState.Clear(); // 上次异常退出留下的「托管中」，启动时先清掉
             if (settings.FirstRun)
             {
                 settings.Save();
@@ -82,6 +86,12 @@ namespace CodexAwaySteer
             menu.Items.Add(new ToolStripMenuItem("退出", null, (o, e) => ExitApp()));
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += (o, e) => OpenMenu();
+            tray.BalloonTipClicked += (o, e) =>
+            {
+                var f = summaryFile;
+                if (f == null || !System.IO.File.Exists(f)) return;
+                try { Process.Start("notepad.exe", "\"" + f + "\""); } catch { }
+            };
             tray.MouseClick += (o, e) => { };
             UpdateTray();
             tray.Visible = true;
@@ -241,7 +251,14 @@ namespace CodexAwaySteer
 
         void CheckIdle()
         {
-            if (lockScreen != null || !settings.IdleAuto) return;
+            if (lockScreen != null)
+            {
+                // 托管中：刷新心跳，顺手把 Claude/Codex 替你做的选择数显示到面板上
+                AwayState.Write(true, lockStyle, lockedAt);
+                lockScreen.SetDecisions(AwayState.CountText(AwayState.Read(lockedAt)));
+                return;
+            }
+            if (!settings.IdleAuto) return;
             if ((DateTime.Now - unlockedAt).TotalSeconds < 30) return;
             if (Native.IdleSeconds() >= 600) { Log.Write("电脑空闲 10 分钟，自动进入暗屏托管"); Lock(LockStyle.Dark); }
         }
@@ -268,6 +285,8 @@ namespace CodexAwaySteer
                 tray.ShowBalloonTip(5000, "托管没打开", "没能拦住键盘（" + ex.Message + "），请再试一次。", ToolTipIcon.Warning);
                 return;
             }
+            lockStyle = style;
+            AwayState.Write(true, style, lockedAt);
             UpdateTray();
             StartWorker();
         }
@@ -311,6 +330,7 @@ namespace CodexAwaySteer
             pendingWorker = false;
             guard.Locked = false;
             SetThreadExecutionState(ES_CONTINUOUS);
+            AwayState.Clear();
             unlockedAt = DateTime.Now;
             var ls = lockScreen;
             lockScreen = null;
@@ -321,7 +341,16 @@ namespace CodexAwaySteer
             UpdateTray();
             string tip = sent > 0 ? "托管期间送出了 " + sent + " 条消息。" : "托管期间没有要送的消息。";
             if (waiting.Count > 0) tip += "\n" + WaitingText() + "。";
-            tray.ShowBalloonTip(4000, "托管已解除", tip, ToolTipIcon.None);
+            var decisions = AwayState.Read(lockedAt);
+            summaryFile = null;
+            if (decisions.Count > 0)
+            {
+                summaryFile = AwayState.WriteSummary(lockedAt, decisions);
+                tip += "\n托管期间" + AwayState.CountText(decisions) + (summaryFile != null ? "，点这里查看。" : "。");
+                menuWindow.Summary += "，" + AwayState.CountText(decisions);
+                Log.Write("托管期间" + AwayState.CountText(decisions));
+            }
+            tray.ShowBalloonTip(decisions.Count > 0 ? 10000 : 4000, "托管已解除", tip, ToolTipIcon.None);
             waiting.Clear();
         }
 

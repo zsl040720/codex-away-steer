@@ -13,7 +13,7 @@ if (!(Test-Path -LiteralPath $exe)) { throw '找不到托管程序' }
 
 $fx = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $check = Join-Path $dir 'BackendChecks.exe'
-$inputs = foreach ($name in 'QueueSource','Log','Settings','Worker','Native','CodexUi','Hotkeys','InputGuard') { Join-Path $root "src\$name.cs" }
+$inputs = foreach ($name in 'QueueSource','Log','Settings','Worker','Native','CodexUi','Hotkeys','InputGuard','AwayState') { Join-Path $root "src\$name.cs" }
 & (Join-Path $fx 'csc.exe') /nologo /platform:x64 /langversion:5 /codepage:65001 "/out:$check" `
     /r:System.Windows.Forms.dll /r:System.Runtime.Serialization.dll /r:System.Web.Extensions.dll `
     "/r:$fx\WPF\UIAutomationClient.dll" "/r:$fx\WPF\UIAutomationTypes.dll" "/r:$fx\WPF\WindowsBase.dll" `
@@ -21,6 +21,8 @@ $inputs = foreach ($name in 'QueueSource','Log','Settings','Worker','Native','Co
 if ($LASTEXITCODE -ne 0) { throw '后端检查程序编译失败' }
 & $check (Join-Path $dir 'unit')
 if ($LASTEXITCODE -ne 0) { throw "后端检查失败：$LASTEXITCODE" }
+& python -I (Join-Path $PSScriptRoot 'hook_checks.py')
+if ($LASTEXITCODE -ne 0) { throw "托管联动钩子检查失败：$LASTEXITCODE" }
 if ($BackendOnly) { return }
 & $check --keys
 if ($LASTEXITCODE -ne 0) { throw "热键测试失败：$LASTEXITCODE" }
