@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>模拟 Codex</title>
+<style>
+  body { margin:0; display:flex; font:16px "Microsoft YaHei", sans-serif; color:#202936 }
+  aside { width:220px; padding:12px; background:#edf2f9; min-height:95vh }
+  ul { padding:0; margin:10px 0; list-style:none }
+  button { font:inherit; color:inherit; background:white; border:1px solid #a8b5c5;
+           border-radius:6px; margin:4px 0; padding:6px 12px }
+  aside button { display:block; width:100%; text-align:left }
+  aside [aria-current=true] { background:#c5dcff }
+  main { flex:1; padding:10px 20px }
+  main section { margin-top:42px }
+  section div { margin:12px 0 }
+  section button { margin-left:14px; background:#d5eeff }
+  /* 屏幕上从上往下是先排的在上；网页里故意倒着放，防止靠网页顺序碰巧点对 */
+  #queue { display:flex; flex-direction:column-reverse }
+</style>
+<aside>
+  <button>新聊天</button>
+  <!-- 真实 Codex 的置顶区：对话按钮外层是分组而不是列表项，同一对话在下面的列表里还会再出现一次 -->
+  <div role="group" aria-label="置顶"><button data-thread="0">原对话</button></div>
+  <ul id="threads"><li><button aria-expanded="true">对话甲</button></li></ul>
+</aside>
+<main>
+  <header><button id="title" aria-expanded="false"></button></header>
+  <section>
+    <span role="group" aria-label="命令确认"><button>允许</button> <button>拒绝</button></span>
+    <button>引导设置</button>
+    <button aria-expanded="false">引导</button>
+    <p>正文哨兵-MOCK_PAYLOAD_PROBE</p>
+    <div id="queue"></div>
+  </section>
+</main>
+<script>
+'use strict';
+const tag = location.hash.slice(1);
+const names = ['原对话', '对话甲', '对话乙', '引导', '空队列'];
+const left = [0, 2, 1, 0, 0];
+const sent = [0, 0, 0, 0, 0];
+const order = [];
+const route = [0];
+const threads = document.getElementById('threads');
+const queue = document.getElementById('queue');
+let current = 0, wrong = 0;
+function report() {
+  document.title = '模拟 Codex' + tag + ' | left=' + left.join('') + ' sent=' + sent.join('') +
+      ' bad=' + wrong + ' at=' + current + ' path=' + route.join('') + ' order=' + order.join('') + (wrong ? ' 误点' : '');
+}
+function render() {
+  document.getElementById('title').textContent = names[current];
+  for (const b of threads.querySelectorAll('[data-thread]'))
+    b.setAttribute('aria-current', String(Number(b.dataset.thread) === current));
+  queue.replaceChildren();
+  // 第 k 条（从 1 数）= 这个对话里第 sent+k 条排进来的。倒着插入网页，配合 column-reverse 显示成先排的在上。
+  for (let i = left[current] - 1; i >= 0; i--) {
+    const row = document.createElement('div');
+    row.textContent = '正文哨兵-MOCK_PAYLOAD_' + current + '_' + i;
+    const btn = document.createElement('button');
+    btn.textContent = '引导';
+    btn.dataset.steer = '1';
+    btn.dataset.msg = '甲乙'.charAt(current - 1) + (sent[current] + i + 1);
+    btn.dataset.idx = String(i);
+    row.append(btn);
+    queue.append(row);
+  }
+  report();
+}
+names.forEach((name, i) => {
+  const li = document.createElement('li'), b = document.createElement('button');
+  b.textContent = name;
+  b.dataset.thread = String(i);
+  li.append(b);
+  threads.append(li);
+});
+document.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.thread !== undefined) {
+    current = Number(b.dataset.thread);
+    route.push(current);
+    if (current > 2) wrong++;
+  } else if (b.dataset.steer && left[current] > 0) {
+    order.push(b.dataset.msg);
+    if (b.dataset.idx !== '0') wrong++; // 没点最上面（最早）那条
+    left[current]--;
+    sent[current]++;
+  } else {
+    wrong++;
+  }
+  render();
+});
+render();
+</script>
+</html>
