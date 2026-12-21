@@ -44,6 +44,17 @@ namespace CodexAwaySteer
             return title.ToString().Contains(spec.TitleMustContain);
         }
 
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        public static bool UserActive(TargetSpec spec)
+        {
+            if (Native.IdleSeconds() >= 10 || spec.TitleMustContain != null) return false; // 临时模拟窗口不受解锁键影响
+            uint pid;
+            GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+            var image = ProcessPath(pid);
+            return string.Equals(System.IO.Path.GetFileNameWithoutExtension(image), spec.ProcessName, StringComparison.OrdinalIgnoreCase)
+                && (spec.PathMustContain == null || image.IndexOf(spec.PathMustContain, StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
         #region Win32
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
@@ -215,12 +226,12 @@ namespace CodexAwaySteer
 
         public bool CanReturnTo(string name) { return name != null && FindThread(name) != null; }
 
-        public bool OpenThread(string name, CancellationToken token)
+        public bool OpenThread(string name, CancellationToken token, Func<bool> allowed = null)
         {
             var target = FindThread(name);
             if (target == null) return false;
             var invoke = (InvokePattern)target.GetCurrentPattern(InvokePattern.Pattern);
-            if (!IsThread(target, name) || !SameWindow()) return false;
+            if (!IsThread(target, name) || !SameWindow() || (allowed != null && !allowed())) return false;
             token.ThrowIfCancellationRequested();
             invoke.Invoke();
             // 等主区域切过去
@@ -250,11 +261,62 @@ namespace CodexAwaySteer
                 .ToList();
         }
 
+        // 自动继续只允许操作已经核对过的队尾。桌面可能晚于 app-server 收到队列变化。
+        public bool SteerOwn(string name, int count, Func<bool> stillOurs, Func<bool> allowed, CancellationToken token)
+        {
+            if (!allowed() || !Attach()) return false;
+            bool minimized = Minimized;
+            string original = null;
+            try
+            {
+                if (minimized)
+                {
+                    if (!allowed()) return false;
+                    RestoreNoActivate();
+                    if (token.WaitHandle.WaitOne(1000)) token.ThrowIfCancellationRequested();
+                }
+                original = CurrentThreadName();
+                if (original == null || !allowed()) return false;
+                if (original != name && (!CanReturnTo(original) || !OpenThread(name, token, allowed))) return false;
+                for (int i = 0; i < 12; ++i)
+                {
+                    if (!allowed() || CurrentThreadName() != name) return false;
+                    var buttons = SteerButtons();
+                    if (buttons.Count == count)
+                    {
+                        var last = buttons[count - 1];
+                        if (count > 1 && buttons[count - 2].Current.BoundingRectangle.Top >= last.Current.BoundingRectangle.Top)
+                            return false;
+                        return PressSteer(last, name, count, token, () => {
+                            if (!stillOurs()) return false;
+                            var fresh = SteerButtons();
+                            return fresh.Count == count && Automation.Compare(fresh[count - 1], last) &&
+                                (count == 1 || fresh[count - 2].Current.BoundingRectangle.Top < last.Current.BoundingRectangle.Top) &&
+                                allowed();
+                        });
+                    }
+                    if (token.WaitHandle.WaitOne(200)) token.ThrowIfCancellationRequested();
+                }
+                return false;
+            }
+            finally
+            {
+                try
+                {
+                    if (original != null && original != name && !token.IsCancellationRequested &&
+                        !UserActive(spec) && CurrentThreadName() == name)
+                        OpenThread(original, token, () => !UserActive(spec));
+                }
+                finally { if (minimized && !UserActive(spec)) MinimizeNoActivate(); }
+            }
+        }
+
         // 取到 InvokePattern 后再核对对话、按钮和取消状态。切页或丢失锚点不算发送成功。
-        public bool PressSteer(AutomationElement button, string threadName, int before, CancellationToken token)
+        public bool PressSteer(AutomationElement button, string threadName, int before, CancellationToken token, Func<bool> verify = null)
         {
             var invoke = (InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern);
             if (CurrentThreadName() != threadName || !IsSteer(button) || !SameWindow()) return false;
+            if (verify != null && (!verify() || CurrentThreadName() != threadName || !SameWindow())) return false;
             token.ThrowIfCancellationRequested();
             invoke.Invoke();
             for (int i = 0; i < 15; i++)

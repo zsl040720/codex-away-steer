@@ -13,17 +13,32 @@ if (!(Test-Path -LiteralPath $exe)) { throw '找不到托管程序' }
 
 $fx = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $check = Join-Path $dir 'BackendChecks.exe'
-$inputs = foreach ($name in 'QueueSource','Log','Settings','Worker','Native','CodexUi','Hotkeys','InputGuard','AwayState') { Join-Path $root "src\$name.cs" }
-& (Join-Path $fx 'csc.exe') /nologo /platform:x64 /langversion:5 /codepage:65001 "/out:$check" `
+# 与 build.ps1 使用同一组源码，覆盖 Sun、Ui、MenuWindow、MainWindow 和 TrayApp。
+$inputs = (Get-ChildItem -LiteralPath (Join-Path $root 'src') -Filter '*.cs' -File).FullName
+& (Join-Path $fx 'csc.exe') /nologo /platform:x64 /langversion:5 /nowarn:0108 /main:CodexAwaySteer.BackendChecks /codepage:65001 "/out:$check" `
     /r:System.Windows.Forms.dll /r:System.Runtime.Serialization.dll /r:System.Web.Extensions.dll `
     "/r:$fx\WPF\UIAutomationClient.dll" "/r:$fx\WPF\UIAutomationTypes.dll" "/r:$fx\WPF\WindowsBase.dll" `
-    /r:System.Drawing.dll (Join-Path $PSScriptRoot 'BackendChecks.cs') (Join-Path $PSScriptRoot 'HotkeyChecks.cs') @inputs
+    /r:System.Drawing.dll (Join-Path $PSScriptRoot 'BackendChecks.cs') (Join-Path $PSScriptRoot 'HotkeyChecks.cs') (Join-Path $PSScriptRoot 'ContinueChecks.cs') @inputs
 if ($LASTEXITCODE -ne 0) { throw '后端检查程序编译失败' }
+& python -I (Join-Path $PSScriptRoot 'continue_fixture.py') (Join-Path $dir 'unit\continue')
+if ($LASTEXITCODE -ne 0) { throw '自动继续合成库创建失败' }
 & $check (Join-Path $dir 'unit')
 if ($LASTEXITCODE -ne 0) { throw "后端检查失败：$LASTEXITCODE" }
 & python -I (Join-Path $PSScriptRoot 'hook_checks.py')
 if ($LASTEXITCODE -ne 0) { throw "托管联动钩子检查失败：$LASTEXITCODE" }
 if ($BackendOnly) { return }
+
+# 不让模拟热键解开真实托管。启动热键测试、打开模拟托管和发解锁键前分别核对。
+function Test-Hosting {
+    $path = Join-Path $env:LOCALAPPDATA 'CodexAwaySteer\state.json'
+    if (!(Test-Path -LiteralPath $path)) { return $false }
+    $state = Get-Content -Raw -LiteralPath $path -Encoding UTF8 | ConvertFrom-Json
+    return $state.hosting -eq $true
+}
+if (Test-Hosting) { Write-Host 'SKIP 正在托管，只执行后端检查'; return }
+& $check --windows (Join-Path $dir 'windows')
+if ($LASTEXITCODE -ne 0) { throw "真实窗口检查失败：$LASTEXITCODE" }
+if (Test-Hosting) { Write-Host 'SKIP 正在托管，不运行热键和模拟窗口检查'; return }
 & $check --keys
 if ($LASTEXITCODE -ne 0) { throw "热键测试失败：$LASTEXITCODE" }
 
@@ -115,13 +130,16 @@ function Read-Logs {
 try {
     $chromeArgs = "--user-data-dir=`"$profileDir`" --app=`"$url`" --no-first-run --no-default-browser-check " +
                   '--disable-background-networking --disable-sync --disable-extensions --disable-background-mode ' +
-                  '--force-renderer-accessibility --window-size=1050,700'
+                  '--force-renderer-accessibility=complete --disable-backgrounding-occluded-windows --window-position=60,60 --window-size=1050,700'
     $browser = Start-Local $chrome $chromeArgs
     Wait-Until {
         $browser.Refresh()
         !$browser.HasExited -and $browser.MainWindowTitle.Contains($target)
     } 15 '临时 Chrome 模拟窗口'
     $hwnd = $browser.MainWindowHandle
+    # 启动器可能隐藏或最小化临时窗口；只还原本轮独立 Chrome 的主窗口。
+    [void][AwaySimWindow]::ShowWindowAsync($hwnd, 4)
+    Wait-Until { ![AwaySimWindow]::IsIconic($hwnd) } 5 '模拟窗口可见'
     $initial = Mock-Title
     Assert-Check ($initial.Contains($target) -and $initial.Contains('left=02100 sent=00000 bad=0 at=0 path=0')) '模拟页就绪'
     # 标题先于 Chrome 无障碍树可见。只允许在页面控件尚未出现时重试只读探测。
@@ -134,7 +152,7 @@ try {
             (Test-Path -LiteralPath $data)) { throw '只读探测产生副作用或读取正文' }
         if (!$result.Contains('当前对话：未识别') -or $result.Contains('引导设置')) { break }
         Start-Sleep -Milliseconds 200
-    } while ($ready.Elapsed.TotalSeconds -lt 6)
+    } while ($ready.Elapsed.TotalSeconds -lt 12)
     Assert-Check ($result.Contains('当前对话：原对话')) '模拟探测执行成功'
     Assert-Check ($result.Contains('当前对话：原对话') -and $result.Contains('引导设置') -and
         $result -notmatch '(?m)^(最小化|最大化|关闭|Minimize|Maximize|Close) \[' -and
@@ -147,6 +165,7 @@ try {
     & $check $tag minimized
     Assert-Check ($LASTEXITCODE -eq 0 -and [AwaySimWindow]::IsIconic($hwnd) -and
         (Mock-Title) -eq $initial) '等待批准不改变窗口和对话'
+    if (Test-Hosting) { throw '检测到真实托管，停止模拟' }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $app = Start-Local $exe "$simArgs --lock dark --exit-after 40"
     Wait-Until {
@@ -165,6 +184,7 @@ try {
     $before = @(Read-Logs)
     if ($app.HasExited -or !($before -match '进入暗屏托管') -or ($before -match '解锁（') -or
         $watch.Elapsed.TotalSeconds -gt 32) { throw '未确认模拟托管状态，停止发送热键' }
+    if (Test-Hosting) { throw '检测到真实托管，不发送解锁键' }
     if (![AwaySimWindow]::Unlock()) { throw 'SendInput 未成功发送 6 个按键事件' }
     Assert-Check ($app.WaitForExit(6500) -and $app.ExitCode -eq 0 -and
         $watch.Elapsed.TotalSeconds -lt 40) 'Ctrl+Alt+L 在 40 秒前退出'
@@ -175,6 +195,11 @@ try {
         @($lines -match '已送出 1 条$').Count -eq 3 -and
         !($lines -match '正文哨兵|MOCK_PAYLOAD|出错：|失败：')) '5/5 日志 3 条发送记录、无正文'
     Assert-Check ([bool]($lines -match '解锁（按了快捷键）.*送出 3 条')) '日志确认热键解锁，非定时退出'
+    if (Test-Hosting) { Write-Host 'SKIP 正在托管，跳过队尾点击检查'; return }
+    [void][AwaySimWindow]::ShowWindowAsync($hwnd, 4)
+    Wait-Until { ![AwaySimWindow]::IsIconic($hwnd) } 5 '还原临时模拟窗口'
+    & $check --own $tag
+    Assert-Check ($LASTEXITCODE -eq 0 -and (Mock-Title).Contains('left=000001 sent=021001 bad=0 at=0 path=02105050 order=乙1甲1甲2自')) '自动继续保留用户排队项、两次切回原对话、误点 0 次'
     Write-Host ("模拟通过，托管到退出 {0:F2} 秒" -f $watch.Elapsed.TotalSeconds)
 } catch {
     if ($hwnd -ne [IntPtr]::Zero -and (Mock-Title).Contains($target)) { Write-Host (Mock-Title) }

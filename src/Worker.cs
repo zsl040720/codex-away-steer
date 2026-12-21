@@ -9,6 +9,8 @@ namespace CodexAwaySteer
     class Worker
     {
         readonly IQueueSource queue;
+        readonly AutoContinue auto;
+        readonly object gate;
         readonly TargetSpec spec;
         readonly int intervalMs;
         readonly CancellationTokenSource cts = new CancellationTokenSource();
@@ -26,8 +28,10 @@ namespace CodexAwaySteer
         readonly Dictionary<string, DateTime> coolDown = new Dictionary<string, DateTime>();
         readonly Dictionary<string, string> lastNote = new Dictionary<string, string>();
 
-        public Worker(IQueueSource queue, TargetSpec spec, int intervalMs)
+        public Worker(IQueueSource queue, TargetSpec spec, int intervalMs, AutoContinue auto = null)
         {
+            this.auto = auto;
+            gate = auto == null ? new object() : auto.Gate;
             this.queue = queue; this.spec = spec; this.intervalMs = intervalMs;
         }
 
@@ -59,7 +63,15 @@ namespace CodexAwaySteer
             {
                 while (!token.IsCancellationRequested)
                 {
-                    try { Cycle(ui, token); }
+                    try
+                    {
+                        lock (gate)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (auto != null) auto.RunHosted(ui.SteerOwn, token);
+                            Cycle(ui, token);
+                        }
+                    }
                     catch (OperationCanceledException) { break; }
                     catch (Exception ex) { Note("cycle", "出错：" + ex.GetType().Name); }
                     if (token.WaitHandle.WaitOne(intervalMs)) break;
@@ -68,7 +80,7 @@ namespace CodexAwaySteer
             finally
             {
                 // 只做窗口善后：之前是我们把它从最小化还原的，就再最小化回去。不点任何东西。
-                try { if (RestoredWindow && ui.Hwnd != IntPtr.Zero && !ui.Minimized) ui.MinimizeNoActivate(); } catch { }
+                try { lock (gate) if (RestoredWindow && ui.Hwnd != IntPtr.Zero && !ui.Minimized) ui.MinimizeNoActivate(); } catch { }
                 finished = true;
                 var f = Finished; if (f != null) f();
             }
@@ -115,7 +127,7 @@ namespace CodexAwaySteer
             var now = DateTime.Now;
             pending.RemoveAll(t =>
             {
-                if (t.Count <= 0) return true;
+                if (t.Count <= 0 || (auto != null && auto.Reserved(t))) return true;
                 DateTime until;
                 return coolDown.TryGetValue(t.Name + "#" + t.Count, out until) && until > now;
             });
@@ -172,6 +184,7 @@ namespace CodexAwaySteer
                         if (ui.PressSteer(buttons[0], t.Name, buttons.Count, token))
                         {
                             pressed++;
+                            if (auto != null) auto.UserSteered(t.Id);
                             Log.Write(t.Name + "  已送出 1 条");
                             var s = Sent; if (s != null) s(t.Name);
                         }

@@ -73,52 +73,146 @@ namespace CodexAwaySteer
             var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
             var data = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
             var row = new int[w];
-            // 贴边是饱和的蓝，往里化成一层白雾再淡掉
-            // （色标 0 / 0.22 / 0.48 / 0.76 / 1）。不要流动光团、角光和点阵；整体亮度只取它的约三成。
+            // 照参考设计的样子：贴边是实打实的饱和蓝，往里化成一层白雾再淡掉
+            // （色标 0 / 0.22 / 0.48 / 0.76 / 1）。用户 12-21 要回原版那样浓。
             var acc = Color.FromArgb(62, 172, 248);
             var haze = Draw.Mix(acc, Color.White, 0.55f);
             var mid = Draw.Mix(acc, haze, 0.45f);
-            const float K = 0.30f;
+            const float K = 0.40f; // 用户 12-21：削到原版的四成
             float[] stopD = { 0f, 0.22f, 0.48f, 0.76f, 1f };
             Color[] stopC = { acc, mid, haze, haze, haze };
             float[] stopA = { K, 0.78f * K, 0.40f * K, 0.13f * K, 0f };
             float line = 2.4f * s;
             var lineC = Draw.Mix(acc, Color.White, 0.2f);
-            const float lineA = 0.34f;
+            const float lineA = 0.45f;
+            // 颜色只和离屏幕边的距离有关：每个距离算一次，再整行照抄（大屏上逐点算要两三百毫秒）。
+            int n = side % 2 == 0 ? h : w;
+            var px = new int[n];
+            for (int d = 0; d < n; d++)
+            {
+                float u = Math.Min(1, (float)d / depth);
+                int i = 0;
+                while (i < 3 && u > stopD[i + 1]) i++;
+                float f = (u - stopD[i]) / (stopD[i + 1] - stopD[i]);
+                var col = Draw.Mix(stopC[i], stopC[i + 1], f);
+                float a = stopA[i] + (stopA[i + 1] - stopA[i]) * f;
+                if (d < line)
+                {
+                    float la = lineA * Math.Min(1, line - d);
+                    // 细线盖在光带上（普通 over 混合）
+                    float na = la + a * (1 - la);
+                    if (na > 0)
+                    {
+                        float wl = la / na;
+                        col = Draw.Mix(col, lineC, wl);
+                    }
+                    a = na;
+                }
+                int A = (int)(a * 255 + 0.5f);
+                px[d] = (A << 24) | ((col.R * A / 255) << 16) | ((col.G * A / 255) << 8) | (col.B * A / 255);
+            }
             try
             {
                 for (int y = 0; y < h; y++)
                 {
+                    if (side == 0 || side == 2) { int v = px[side == 0 ? y : h - 1 - y]; for (int x = 0; x < w; x++) row[x] = v; }
+                    else if (y == 0) for (int x = 0; x < w; x++) row[x] = px[side == 3 ? x : w - 1 - x];
+                    System.Runtime.InteropServices.Marshal.Copy(row, 0, data.Scan0 + y * data.Stride, w);
+                }
+            }
+            finally { bmp.UnlockBits(data); }
+            return bmp;
+        }
+    }
+
+    // 四条边上的白色点阵（照参考设计）：6 像素一格的小白点，贴边浓、往里淡，亮斑沿边起伏。
+    // 只画一次；每条边两张亮斑位置错开的图轮流淡入淡出，看着像亮斑在挪，不用每帧重画。
+    static class GlowDots
+    {
+        public const int Step = 6;
+        static float Wave(int n, float u, float t)
+        {
+            float v = (float)Math.Sin(u * 5 - t * 1.8f + n * 2.3f) * 0.5f + 0.5f;
+            return v * v * (3 - 2 * v);
+        }
+
+        // ox/oy：窗口左上角相对屏幕左上角的偏移（点阵格子对齐屏幕原点）；sw/sh 屏幕宽高；depth 点阵铺多深。
+        public static Bitmap Render(int w, int h, int side, int depth, float phase, int ox, int oy, int sw, int sh)
+        {
+            var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            var data = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            var row = new int[w];
+            try
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    Array.Clear(row, 0, w);
+                    int gy = oy + y, cy = gy % Step;
+                    if (cy == 2 || cy == 3)
+                    {
+                        for (int x = 0; x < w; x++)
+                        {
+                            int gx = ox + x, cx = gx % Step;
+                            if (cx != 2 && cx != 3) continue;
+                            float d;
+                            switch (side)
+                            {
+                                case 0: d = gy; break;
+                                case 2: d = sh - 1 - gy; break;
+                                case 1: d = sw - 1 - gx; break;
+                                default: d = gx; break;
+                            }
+                            float k = 1 - Math.Min(1, d / depth);
+                            if (k <= 0) continue;
+                            float u = side % 2 == 0 ? (float)gx / sw : (float)gy / sh;
+                            float a = 0.593f * (float)Math.Pow(k, 1.4) * (0.25f + 0.75f * Wave(side, u, phase));
+                            int A = (int)(a * 255 + 0.5f);
+                            row[x] = (A << 24) | (A << 16) | (A << 8) | A;
+                        }
+                    }
+                    System.Runtime.InteropServices.Marshal.Copy(row, 0, data.Scan0 + y * data.Stride, w);
+                }
+            }
+            finally { bmp.UnlockBits(data); }
+            return bmp;
+        }
+    }
+
+    // 底边两个角漫上来的一大团光（照参考设计）。left: 左下角，否则右下角。
+    static class GlowCorner
+    {
+        public static Bitmap Render(int w, int h, bool left)
+        {
+            var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            var data = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            var row = new int[w];
+            var acc = Color.FromArgb(62, 172, 248);
+            var haze = Draw.Mix(acc, Color.White, 0.55f);
+            var c0 = Draw.Mix(acc, haze, 0.2f);
+            // 按到角的（椭圆）距离先算一张表，逐点只查表
+            const int N = 2048;
+            var lut = new int[N + 1];
+            for (int i = 0; i <= N; i++)
+            {
+                float r = i / (float)N; // 0 角上，1 光团外沿
+                Color col; float a;
+                if (r < 0.45f) { float f = r / 0.45f; col = Draw.Mix(c0, haze, f); a = 0.40f * (0.80f + (0.34f - 0.80f) * f); }
+                else { float f = (r - 0.45f) / 0.55f; col = haze; a = 0.40f * 0.34f * (1 - f) * (1 - f); }
+                int A = (int)(a * 255 + 0.5f);
+                lut[i] = (A << 24) | ((col.R * A / 255) << 16) | ((col.G * A / 255) << 8) | (col.B * A / 255);
+            }
+            lut[N] = 0;
+            try
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    float dy = (h - 1 - y) / (float)h;
+                    float dy2 = dy * dy;
                     for (int x = 0; x < w; x++)
                     {
-                        float d; // 离屏幕边的距离
-                        switch (side)
-                        {
-                            case 0: d = y; break;
-                            case 2: d = h - 1 - y; break;
-                            case 1: d = w - 1 - x; break;
-                            default: d = x; break;
-                        }
-                        float u = Math.Min(1, d / depth);
-                        int i = 0;
-                        while (i < 3 && u > stopD[i + 1]) i++;
-                        float f = (u - stopD[i]) / (stopD[i + 1] - stopD[i]);
-                        var col = Draw.Mix(stopC[i], stopC[i + 1], f);
-                        float a = stopA[i] + (stopA[i + 1] - stopA[i]) * f;
-                        if (d < line)
-                        {
-                            float la = lineA * Math.Min(1, line - d);
-                            // 细线盖在光带上（普通 over 混合）
-                            float na = la + a * (1 - la);
-                            if (na > 0)
-                            {
-                                float wl = la / na;
-                                col = Draw.Mix(col, lineC, wl);
-                            }
-                            a = na;
-                        }
-                        int A = (int)(a * 255 + 0.5f);
-                        row[x] = (A << 24) | ((col.R * A / 255) << 16) | ((col.G * A / 255) << 8) | (col.B * A / 255);
+                        float dx = (left ? x : w - 1 - x) / (float)w;
+                        float r = (float)Math.Sqrt(dx * dx + dy2);
+                        row[x] = r >= 1 ? 0 : lut[(int)(r * N)];
                     }
                     System.Runtime.InteropServices.Marshal.Copy(row, 0, data.Scan0 + y * data.Stride, w);
                 }
@@ -294,10 +388,14 @@ namespace CodexAwaySteer
     {
         public readonly LockStyle Style;
         public event Action Unlocked;
+        // 到点自动换形态时用：慢慢淡入淡出，不亮屏、不弹面板
+        public float EnterSeconds = 0.35f, LeaveSeconds = 0.3f;
+        public bool QuietStart;
 
         readonly List<Catcher> catchers = new List<Catcher>();
         readonly List<GlowEdge> edges = new List<GlowEdge>();
-        readonly List<int> edgeSide = new List<int>();
+        readonly List<int> edgeSide = new List<int>();     // 0-3 四条边光，4/5 底角光团，6-13 点阵（6 + 边*2 + 哪一张）
+        readonly List<Rectangle> edgeScreen = new List<Rectangle>();
         readonly UnlockPanel panel;
         readonly Timer timer = new Timer { Interval = 33 };
         readonly DateTime start = DateTime.Now;
@@ -311,7 +409,7 @@ namespace CodexAwaySteer
 
         // 暗屏：安静时 95% 黑，唤醒后 62% 黑。蓝光：盖子几乎全透明（只为挡点击）。
         const double DarkQuiet = 0.95, DarkAwake = 0.62, GlowCover = 1 / 255.0 + 0.001;
-        const double Breathe = 4.2; // 呼吸一轮的秒数，慢一些才安静
+        const double Breathe = 2.9; // 呼吸一轮的秒数，照参考设计
 
         public LockScreen(LockStyle style, string keyHint)
         {
@@ -326,20 +424,43 @@ namespace CodexAwaySteer
                 {
                     float s = c.Scale;
                     var b = sc.Bounds;
-                    int depth = (int)(Math.Min(b.Width, b.Height) * 0.10f); // 光带深度取短边的 10%
-                    for (int side = 0; side < 4; side++)
+                    // 光带深度照参考设计：底边最深、顶边次之、左右窄（占短边的比例）
+                    int sh = Math.Min(b.Width, b.Height);
+                    int dTop = (int)(sh * 0.20f), dBottom = (int)(sh * 0.26f), dSide = (int)(sh * 0.14f);
+                    int cw = (int)(b.Width * 0.32f), ch = (int)(b.Height * 0.52f);
+                    // 点阵铺多深（占短边）：上 0.20、右 0.10、下 0.28、左 0.10。先建的在下面：点阵 → 底角 → 四边。
+                    float[] dotReach = { 0.20f, 0.10f, 0.28f, 0.10f };
+                    for (int dn = 0; dn < 8; dn++)
+                    {
+                        int ds = dn / 2, dd = (int)(sh * dotReach[ds]);
+                        Rectangle r;
+                        switch (ds)
+                        {
+                            case 0: r = new Rectangle(b.Left, b.Top, b.Width, dd); break;
+                            case 2: r = new Rectangle(b.Left, b.Bottom - dd, b.Width, dd); break;
+                            case 1: r = new Rectangle(b.Right - dd, b.Top, dd, b.Height); break;
+                            default: r = new Rectangle(b.Left, b.Top, dd, b.Height); break;
+                        }
+                        edges.Add(new GlowEdge { Bounds = r });
+                        edgeSide.Add(6 + dn);
+                        edgeScreen.Add(b);
+                    }
+                    foreach (int side in new[] { 4, 5, 0, 1, 2, 3 })
                     {
                         Rectangle r;
                         switch (side)
                         {
-                            case 0: r = new Rectangle(b.Left, b.Top, b.Width, depth); break;
-                            case 2: r = new Rectangle(b.Left, b.Bottom - depth, b.Width, depth); break;
-                            case 1: r = new Rectangle(b.Right - depth, b.Top, depth, b.Height); break;
-                            default: r = new Rectangle(b.Left, b.Top, depth, b.Height); break;
+                            case 0: r = new Rectangle(b.Left, b.Top, b.Width, dTop); break;
+                            case 2: r = new Rectangle(b.Left, b.Bottom - dBottom, b.Width, dBottom); break;
+                            case 1: r = new Rectangle(b.Right - dSide, b.Top, dSide, b.Height); break;
+                            case 3: r = new Rectangle(b.Left, b.Top, dSide, b.Height); break;
+                            case 4: r = new Rectangle(b.Left, b.Bottom - ch, cw, ch); break;  // 左下角光团
+                            default: r = new Rectangle(b.Right - cw, b.Bottom - ch, cw, ch); break; // 右下角光团
                         }
                         var g = new GlowEdge { Bounds = r };
                         edges.Add(g);
                         edgeSide.Add(side);
+                        edgeScreen.Add(b);
                     }
                 }
             }
@@ -358,14 +479,25 @@ namespace CodexAwaySteer
                 var g = edges[i];
                 g.Show();
                 float s = LayeredWindow.ScaleAt(g.Bounds.Location);
-                int depth = edgeSide[i] % 2 == 0 ? g.Height : g.Width;
-                using (var bmp = GlowEdge.Render(g.Width, g.Height, edgeSide[i], depth, s)) g.Push(bmp, 0);
+                int side = edgeSide[i];
+                var sb = edgeScreen[i];
+                Bitmap bmp;
+                if (side >= 6)
+                {
+                    int ds = (side - 6) / 2;
+                    bmp = GlowDots.Render(g.Width, g.Height, ds, ds % 2 == 0 ? g.Height : g.Width,
+                        (side - 6) % 2 == 0 ? 0f : (float)(Math.PI / 1.8), g.Left - sb.Left, g.Top - sb.Top, sb.Width, sb.Height);
+                }
+                else if (side >= 4) bmp = GlowCorner.Render(g.Width, g.Height, side == 4);
+                else bmp = GlowEdge.Render(g.Width, g.Height, side, side % 2 == 0 ? g.Height : g.Width, s);
+                using (bmp) g.Push(bmp, 0);
             }
             panel.CreateControl();
             UpdateQuiet();
             timer.Start();
             KeepOnTop();
             // 一进来先亮着：蓝光显示面板；暗屏先是半暗的灰、面板浮着，6 秒后慢慢暗到几乎全黑，之后动鼠标只浮出面板。
+            if (QuietStart) return;
             if (Style == LockStyle.Dark) awake = 1;
             Wake();
         }
@@ -382,6 +514,15 @@ namespace CodexAwaySteer
             panel.SentCount = n;
             if (last != null) panel.Last = last;
             panel.Kick();
+            UpdateQuiet();
+        }
+
+        // 换形态时把上一个画面的数字接过来
+        public void CopyFrom(LockScreen o)
+        {
+            sent = o.sent;
+            panel.SentCount = o.panel.SentCount; panel.Last = o.panel.Last; panel.Status = o.panel.Status;
+            panel.Decisions = o.panel.Decisions; panel.Waiting = o.panel.Waiting;
             UpdateQuiet();
         }
 
@@ -414,18 +555,22 @@ namespace CodexAwaySteer
         Action leaveDone;
 
         int topTick;
+        DateTime lastTick = DateTime.MinValue;
         readonly Random rng = new Random();
         void Tick()
         {
             double t = (DateTime.Now - start).TotalSeconds;
-            float dt = 0.033f;
-            enter = Math.Min(1, enter + dt / 0.35f);
-            if (leaving) leave = Math.Min(1, leave + dt / 0.3f);
+            // 按真实经过的时间算进度：电脑忙时计时器会掉帧，写死 33 毫秒会让 3 秒的换形态拖得更久
+            var nowT = DateTime.Now;
+            float dt = lastTick == DateTime.MinValue ? 0.033f : (float)Math.Min(0.25, Math.Max(0, (nowT - lastTick).TotalSeconds));
+            lastTick = nowT;
+            enter = Math.Min(1, enter + dt / EnterSeconds);
+            if (leaving) leave = Math.Min(1, leave + dt / LeaveSeconds);
             float vis = Draw.Ease(enter) * (1 - Draw.Ease(leave));
 
             bool recent = (DateTime.Now - lastActivity).TotalSeconds < 6;
             // 屏幕只在刚打开的 6 秒里是灰的；之后动鼠标只叫出面板，屏幕保持黑。
-            float aw = (DateTime.Now - start).TotalSeconds < 6 ? 1 : 0;
+            float aw = !QuietStart && (DateTime.Now - start).TotalSeconds < 6 ? 1 : 0;
             awake += Math.Sign(aw - awake) * Math.Min(Math.Abs(aw - awake), dt / (aw > awake ? 0.4f : 2.5f));
             if (!recent && panel.Visible01 && !leaving) panel.HidePanel();
 
@@ -437,17 +582,37 @@ namespace CodexAwaySteer
             else
             {
                 foreach (var c in catchers) if (c.Opacity < GlowCover) c.Opacity = GlowCover;
-                // 上下一组、左右一组轮流呼吸，幅度小：0.6～1.0
+                // 照参考设计轮流呼吸：底边和两个底角涌起来时左右变淡，退下去时左右最亮
                 float w = (float)((1 - Math.Cos(t * Math.PI * 2 / Breathe)) / 2);
                 w = w * w * (3 - 2 * w);
+                // 点阵跟着光走但反着来：哪条边的光退下去，那里就浮出一片白点；两张错开的图 5 秒一轮交替。
+                float hv = 0.2f + 0.8f * (1 - w), sv = 0.15f + 0.7f * w;
+                float x = (float)((1 - Math.Cos(t * Math.PI * 2 / 5.0)) / 2);
+                x = x * x * (3 - 2 * x);
                 for (int i = 0; i < edges.Count; i++)
                 {
-                    float k = edgeSide[i] % 2 == 0 ? 0.6f + 0.4f * w : 0.6f + 0.4f * (1 - w);
+                    float k;
+                    int sd = edgeSide[i];
+                    if (sd >= 6)
+                    {
+                        int ds = (sd - 6) / 2;
+                        float dots = ds == 0 ? hv * 0.8f : ds == 2 ? hv : sv;
+                        k = Math.Min(1, dots * 0.55f) * ((sd - 6) % 2 == 0 ? 1 - x : x);
+                        edges[i].SetAlpha((byte)(255 * k * vis));
+                        continue;
+                    }
+                    switch (sd)
+                    {
+                        case 0: k = 0.28f + 0.72f * w; break;   // 顶边
+                        case 2: k = 0.18f + 0.82f * w; break;   // 底边
+                        case 1: case 3: k = 1 - 0.30f * w; break; // 左右
+                        default: k = 0.15f + 0.85f * w; break;  // 底角光团
+                    }
                     edges[i].SetAlpha((byte)(255 * k * vis));
                 }
             }
 
-            if (++topTick % 60 == 0) KeepOnTop(); // 每 2 秒确认一次自己在最上面
+            if (++topTick % 60 == 0 && !leaving) KeepOnTop(); // 正在退场的旧层不再抢最上面，免得盖住新层的面板 // 每 2 秒确认一次自己在最上面
             if (Style == LockStyle.Dark && topTick % (30 * 180) == 0)
             {
                 // 每 3 分钟把小字挪个地方（中间一块范围里随机）

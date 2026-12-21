@@ -6,6 +6,48 @@ using System.Windows.Forms;
 
 namespace CodexAwaySteer
 {
+    // NotifyIcon 的第一次 MouseClick 先挂起；若随后收到 MouseDoubleClick，
+    // 取消挂起的动作。两条路径都只处理左键，托管开始后也不能补开旧菜单。
+    sealed class TrayClicks : IDisposable
+    {
+        readonly Timer single = new Timer();
+        readonly Action openMain;
+        bool enabled = true;
+
+        public TrayClicks(Action openMenu, Action openMain)
+        {
+            this.openMain = openMain;
+            single.Tick += (o, e) =>
+            {
+                single.Stop();
+                if (enabled) openMenu();
+            };
+        }
+
+        public bool Enabled
+        {
+            set { enabled = value; if (!enabled) Cancel(); }
+        }
+
+        public void Cancel() { single.Stop(); }
+
+        public void Click(object sender, MouseEventArgs e)
+        {
+            Cancel();
+            if (!enabled || e.Button != MouseButtons.Left) return;
+            single.Interval = SystemInformation.DoubleClickTime;
+            single.Start();
+        }
+
+        public void DoubleClick(object sender, MouseEventArgs e)
+        {
+            Cancel();
+            if (enabled && e.Button == MouseButtons.Left) openMain();
+        }
+
+        public void Dispose() { single.Dispose(); }
+    }
+
     // 托盘程序：托盘图标、菜单窗口、托管（锁屏 + 后台点「引导」）、空闲自动进入。
     class TrayApp : ApplicationContext
     {
@@ -25,13 +67,18 @@ namespace CodexAwaySteer
         readonly NotifyIcon tray = new NotifyIcon();
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly MenuWindow menuWindow = new MenuWindow();
+        readonly MainWindow mainWindow = new MainWindow();
+        readonly TrayClicks trayClicks;
+        string summary = "";
         readonly MsgWindow msg = new MsgWindow();
         readonly Control invoker = new Control();
         readonly InputGuard guard;
         readonly Timer idleTimer = new Timer { Interval = 5000 };
         Icon iconOff, iconOn;
 
-        LockScreen lockScreen;
+        LockScreen lockScreen, fadingOut;
+        bool automaticEntry;
+        readonly AutoContinue auto;
         Worker worker;
         bool pendingWorker;
         int sent;
@@ -53,7 +100,7 @@ namespace CodexAwaySteer
         [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
         const uint ES_CONTINUOUS = 0x80000000, ES_SYSTEM_REQUIRED = 0x1;
         DateTime unlockedAt = DateTime.MinValue;
-        ToolStripMenuItem miGlow, miDark;
+        ToolStripMenuItem miStart, miGlow, miDark, miMain;
 
         public TrayApp(AppOptions opts)
         {
@@ -74,35 +121,60 @@ namespace CodexAwaySteer
             guard.MouseActivity += () => { if (lockScreen != null) lockScreen.Wake(); };
 
             BuildIcons();
-            var open = new ToolStripMenuItem("打开菜单", null, (o, e) => OpenMenu());
-            open.Font = new Font(open.Font, FontStyle.Bold);
+            miStart = new ToolStripMenuItem("开始托管", null, (o, e) => StartAutomatic());
+            miMain = new ToolStripMenuItem("打开主窗口", null, (o, e) => OpenMain());
             miGlow = new ToolStripMenuItem("蓝光托管", null, (o, e) => Lock(LockStyle.Glow)) { ShortcutKeyDisplayString = KeyText(settings.GlowKey) };
             miDark = new ToolStripMenuItem("暗屏托管", null, (o, e) => Lock(LockStyle.Dark)) { ShortcutKeyDisplayString = KeyText(settings.DarkKey) };
-            menu.Items.Add(open);
-            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miStart);
             menu.Items.Add(miGlow);
             menu.Items.Add(miDark);
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miMain);
             menu.Items.Add(new ToolStripMenuItem("退出", null, (o, e) => ExitApp()));
             tray.ContextMenuStrip = menu;
-            tray.DoubleClick += (o, e) => OpenMenu();
+            trayClicks = new TrayClicks(OpenMenu, OpenMain);
+            tray.MouseClick += trayClicks.Click;
+            tray.MouseDoubleClick += trayClicks.DoubleClick;
+            menu.Opening += (o, e) => { trayClicks.Cancel(); menuWindow.Close01(); };
             tray.BalloonTipClicked += (o, e) =>
             {
                 var f = summaryFile;
                 if (f == null || !System.IO.File.Exists(f)) return;
                 try { Process.Start("notepad.exe", "\"" + f + "\""); } catch { }
             };
-            tray.MouseClick += (o, e) => { };
             UpdateTray();
             tray.Visible = true;
 
             menuWindow.StartLock += style => Lock(style);
-            menuWindow.IdleAutoChanged += on => { settings.IdleAuto = on; settings.Save(); Log.Write(on ? "设置：空闲自动托管 打开" : "设置：空闲自动托管 关闭"); };
-            menuWindow.AutoStartChanged += on => { settings.AutoStart = on; settings.Save(); if (!opts.Sim) TryAutoStart(on); };
-            menuWindow.OpenLog += OpenLog;
-            menuWindow.RecordKey += BeginRecord;
-            menuWindow.CancelRecord += EndRecord;
+            menuWindow.OpenMain += OpenMain;
             menuWindow.ExitApp += ExitApp;
+            mainWindow.StartLock += style => Lock(style);
+            mainWindow.SettingsChanged += text => { settings.Save(); Log.Write(text); };
+            mainWindow.IdleAutoChanged += on => { settings.IdleAuto = on; settings.Save(); Log.Write(on ? "设置：空闲自动托管 打开" : "设置：空闲自动托管 关闭"); };
+            mainWindow.AutoStartChanged += on => { settings.AutoStart = on; settings.Save(); if (!opts.Sim) TryAutoStart(on); };
+            mainWindow.RecordKey += BeginRecord;
+            mainWindow.CancelRecord += EndRecord;
+            mainWindow.ExitApp += ExitApp;
+
+            menuWindow.AutoContinueChanged += SetAutoContinue;
+            mainWindow.AutoContinueChanged += SetAutoContinue;
+            mainWindow.WatchChanged += SetWatch;
+            if (!opts.Sim)
+            {
+                auto = new AutoContinue(opts.DataDir, opts.Target, settings);
+                auto.Updated += rows => Ui(() =>
+                {
+                    menuWindow.Threads = mainWindow.Threads = rows;
+                    menuWindow.ThreadsChanged();
+                    mainWindow.ThreadsChanged();
+                });
+                auto.Alert += message => Ui(() =>
+                {
+                    summaryFile = null;
+                    tray.ShowBalloonTip(6000, "卡住自动继续", message, ToolTipIcon.Info);
+                });
+                auto.Start();
+            }
 
             idleTimer.Tick += (o, e) => CheckIdle();
             idleTimer.Start();
@@ -117,6 +189,32 @@ namespace CodexAwaySteer
                 t.Tick += (o, e) => { t.Stop(); Unlock("到了测试设定的时间"); ExitAfterUnlock(); };
                 t.Start();
             }
+        }
+
+        void SetAutoContinue(bool on)
+        {
+            settings.AutoContinue = on;
+            SaveWatch("设置：卡住自动继续 " + (on ? "打开" : "关闭"));
+        }
+
+        void SetWatch(string id, bool on)
+        {
+            var row = mainWindow.Threads == null ? null : mainWindow.Threads.Find(t => t.Id == id);
+            if (row == null) return;
+            settings.WatchExtra.RemoveAll(key => key == id);
+            settings.WatchSkip.RemoveAll(key => key == id);
+            if (row.Persistent && !on) settings.WatchSkip.Add(id);
+            if (!row.Persistent && on) settings.WatchExtra.Add(id);
+            SaveWatch("设置：自动继续 " + (on ? "盯着 " : "不盯 ") + row.Name);
+        }
+
+        void SaveWatch(string text)
+        {
+            if (auto != null) auto.Configure(settings);
+            settings.Save();
+            Log.Write(text);
+            mainWindow.ThreadsChanged();
+            menuWindow.ThreadsChanged();
         }
 
         void TryAutoStart(bool on)
@@ -160,20 +258,37 @@ namespace CodexAwaySteer
         {
             bool on = lockScreen != null;
             tray.Icon = on ? iconOn : iconOff;
-            string t = on ? "托管中 · 已送出 " + sent + " 条" : "托管：没开（双击打开菜单）";
+            string t = on ? "托管中 · 已送出 " + sent + " 条" : "托管：单击打开快捷菜单，双击打开主窗口";
             tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
-            miGlow.Enabled = miDark.Enabled = !on;
+            miStart.Enabled = miGlow.Enabled = miDark.Enabled = miMain.Enabled = !on;
+            trayClicks.Enabled = !on;
+        }
+
+        void SyncWindows()
+        {
+            menuWindow.Cfg = mainWindow.Cfg = settings;
+            menuWindow.IdleAuto = mainWindow.IdleAuto = settings.IdleAuto;
+            mainWindow.AutoStart = settings.AutoStart;
+            menuWindow.GlowKeyText = mainWindow.GlowKeyText = KeyText(settings.GlowKey);
+            menuWindow.DarkKeyText = mainWindow.DarkKeyText = KeyText(settings.DarkKey);
+            menuWindow.Summary = mainWindow.Summary = summary;
+            menuWindow.Warning = mainWindow.Warning = guard.HotkeysOk ? "" : guard.HotkeyError;
         }
 
         void OpenMenu()
         {
             if (lockScreen != null) return;
-            menuWindow.IdleAuto = settings.IdleAuto;
-            menuWindow.AutoStart = settings.AutoStart;
-            menuWindow.Warning = guard.HotkeysOk ? "" : guard.HotkeyError;
-            menuWindow.GlowKeyText = KeyText(settings.GlowKey);
-            menuWindow.DarkKeyText = KeyText(settings.DarkKey);
-            menuWindow.Open();
+            SyncWindows();
+            menuWindow.Open(MenuWindow.IconRect(tray)); // 按图标位置放，不跟鼠标走
+        }
+
+        void OpenMain()
+        {
+            if (lockScreen != null) return;
+            trayClicks.Cancel();
+            menuWindow.Close01();
+            SyncWindows();
+            mainWindow.Open();
         }
 
         static string KeyText(HotkeySpec k) { return k.IsEmpty ? "" : k.Display; }
@@ -192,13 +307,19 @@ namespace CodexAwaySteer
             return "也可以" + string.Join(" 或", parts) + "解锁";
         }
 
-        // ---- 改快捷键：菜单里点键帽录制 ----
+        // ---- 改快捷键：主窗口里点键帽录制 ----
         void BeginRecord(LockStyle slot)
         {
-            menuWindow.Recording = slot;
-            menuWindow.KeyError = "";
-            menuWindow.RecordingChanged();
-            guard.BeginCapture(spec => OnCaptured(slot, spec), EndRecord, () => ApplyKey(slot, new HotkeySpec()));
+            mainWindow.Recording = slot;
+            mainWindow.KeyError = "";
+            mainWindow.RecordingChanged();
+            try { guard.BeginCapture(spec => OnCaptured(slot, spec), EndRecord, () => ApplyKey(slot, new HotkeySpec())); }
+            catch (InvalidOperationException)
+            {
+                mainWindow.Recording = null;
+                mainWindow.KeyError = "无法开始录制，请重试";
+                mainWindow.RecordingChanged();
+            }
         }
 
         void OnCaptured(LockStyle slot, HotkeySpec spec)
@@ -206,8 +327,8 @@ namespace CodexAwaySteer
             string err = HotkeySpec.Validate(spec);
             var other = slot == LockStyle.Glow ? settings.DarkKey : settings.GlowKey;
             if (err == null && !other.IsEmpty && other.Mods == spec.Mods && other.Vk == spec.Vk)
-                err = spec.Display + " 已经给另一种托管用了，换一个吧";
-            if (err != null) { menuWindow.KeyError = err; menuWindow.RecordingChanged(); return; } // 继续等你按
+                err = "蓝光和暗屏不能用同一个快捷键";
+            if (err != null) { mainWindow.KeyError = err; mainWindow.RecordingChanged(); return; } // 继续等你按
             ApplyKey(slot, spec);
         }
 
@@ -216,8 +337,8 @@ namespace CodexAwaySteer
             string err;
             if (!guard.TrySetHotkey(slot, spec, out err))
             {
-                menuWindow.KeyError = string.IsNullOrEmpty(err) ? spec.Display + " 设置失败，换一个吧" : err;
-                menuWindow.RecordingChanged();
+                mainWindow.KeyError = string.IsNullOrEmpty(err) ? spec.Display + " 设置失败，换一个吧" : err;
+                mainWindow.RecordingChanged();
                 return; // 继续等你按
             }
             if (slot == LockStyle.Glow) settings.GlowKey = spec; else settings.DarkKey = spec;
@@ -225,18 +346,16 @@ namespace CodexAwaySteer
             Log.Write((slot == LockStyle.Glow ? "蓝光托管" : "暗屏托管") + "的快捷键改为：" + (spec.IsEmpty ? "未设置" : spec.Display));
             miGlow.ShortcutKeyDisplayString = KeyText(settings.GlowKey);
             miDark.ShortcutKeyDisplayString = KeyText(settings.DarkKey);
-            menuWindow.GlowKeyText = KeyText(settings.GlowKey);
-            menuWindow.DarkKeyText = KeyText(settings.DarkKey);
-            menuWindow.Warning = guard.HotkeysOk ? "" : guard.HotkeyError;
+            SyncWindows();
             EndRecord();
         }
 
         void EndRecord()
         {
             guard.EndCapture();
-            menuWindow.Recording = null;
-            menuWindow.KeyError = "";
-            menuWindow.RecordingChanged();
+            mainWindow.Recording = null;
+            mainWindow.KeyError = "";
+            mainWindow.RecordingChanged();
         }
 
         void OnHotkey(LockStyle style)
@@ -249,29 +368,81 @@ namespace CodexAwaySteer
             else if ((DateTime.Now - unlockedAt).TotalSeconds > 1) Lock(style);
         }
 
+        void StartAutomatic()
+        {
+            Lock(AutoStyle.Now(settings, DateTime.Now), true);
+        }
+
         void CheckIdle()
         {
+            var now = DateTime.Now;
             if (lockScreen != null)
             {
+                var target = AutoStyle.AtHeartbeat(settings, now, automaticEntry, lockStyle);
+                // 不打断已经开始的长按解锁；松手后下一次心跳再换。
+                if (target != lockStyle && fadingOut == null && (Control.MouseButtons & MouseButtons.Left) == 0)
+                    SwitchStyle(target);
                 // 托管中：刷新心跳，顺手把 Claude/Codex 替你做的选择数显示到面板上
                 AwayState.Write(true, lockStyle, lockedAt);
                 lockScreen.SetDecisions(AwayState.CountText(AwayState.Read(lockedAt)));
                 return;
             }
             if (!settings.IdleAuto) return;
-            if ((DateTime.Now - unlockedAt).TotalSeconds < 30) return;
-            if (Native.IdleSeconds() >= 600) { Log.Write("电脑空闲 10 分钟，自动进入暗屏托管"); Lock(LockStyle.Dark); }
+            if ((now - unlockedAt).TotalSeconds < 30) return;
+            if (Native.IdleSeconds() >= settings.IdleMinutes * 60) StartAutomatic();
         }
 
-        public void Lock(LockStyle style)
+        LockScreen CreateScreen(LockStyle style)
+        {
+            var screen = new LockScreen(style, UnlockHint());
+            screen.Unlocked += () => { if (screen == lockScreen) Unlock("按住了解锁按钮"); };
+            return screen;
+        }
+
+        // 只交接画面。输入保护、后台循环、起始时间和本轮计数始终属于同一次托管。
+        void SwitchStyle(LockStyle target)
+        {
+            var previous = lockScreen;
+            LockScreen next = null;
+            try
+            {
+                next = CreateScreen(target);
+                next.EnterSeconds = 3;
+                next.QuietStart = true;
+                next.CopyFrom(previous);
+                lockScreen = next;
+                next.Show();
+            }
+            catch (Exception ex)
+            {
+                lockScreen = previous;
+                if (next != null) next.Dispose();
+                Log.Write("切换托管画面失败，保留原形态：" + ex.GetType().Name);
+                return;
+            }
+
+            fadingOut = previous;
+            previous.LeaveSeconds = 3;
+            previous.Leave(() =>
+            {
+                if (fadingOut == previous) fadingOut = null;
+                previous.Dispose();
+            });
+            lockStyle = target;
+            Log.Write(target == LockStyle.Dark ? "自动切换为暗屏托管" : "自动切换为蓝光托管");
+        }
+
+        public void Lock(LockStyle style, bool automatic = false)
         {
             if (lockScreen != null) return;
+            trayClicks.Cancel();
             menuWindow.Close01();
+            var recording = mainWindow.Recording;
+            if (recording.HasValue) EndRecord();
+            mainWindow.Hide();
             sent = 0; lastSent = null;
             lockedAt = DateTime.Now;
-            Log.Write(style == LockStyle.Glow ? "进入蓝光托管" : "进入暗屏托管");
-            lockScreen = new LockScreen(style, UnlockHint());
-            lockScreen.Unlocked += () => Unlock("按住了解锁按钮");
+            lockScreen = CreateScreen(style);
             lockScreen.Show();
             SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
             try { guard.Locked = true; }
@@ -286,8 +457,11 @@ namespace CodexAwaySteer
                 return;
             }
             lockStyle = style;
+            automaticEntry = automatic;
+            Log.Write((automatic ? "自动进入" : "手动进入") + (style == LockStyle.Glow ? "蓝光托管" : "暗屏托管"));
             AwayState.Write(true, style, lockedAt);
             UpdateTray();
+            if (auto != null) auto.Hosting(true);
             StartWorker();
         }
 
@@ -296,7 +470,7 @@ namespace CodexAwaySteer
             if (worker != null && worker.Running) { pendingWorker = true; return; } // 上一个还在收尾，等它结束
             pendingWorker = false;
             IQueueSource q = opts.Sim ? (IQueueSource)new FileQueue(opts.SimQueueFile) : new AppServerQueue();
-            var w = new Worker(q, opts.Target, opts.IntervalMs);
+            var w = new Worker(q, opts.Target, opts.IntervalMs, auto);
             w.Status += st => Ui(() => { if (lockScreen != null && worker == w) lockScreen.SetStatus(st); });
             w.WaitingForApproval += names => Ui(() =>
             {
@@ -327,6 +501,7 @@ namespace CodexAwaySteer
             if (lockScreen == null) return;
             // 先停手：后台循环马上取消，正在等的点击不会再发出去。
             if (worker != null) worker.Stop();
+            if (auto != null) auto.Hosting(false);
             pendingWorker = false;
             guard.Locked = false;
             SetThreadExecutionState(ES_CONTINUOUS);
@@ -334,10 +509,17 @@ namespace CodexAwaySteer
             unlockedAt = DateTime.Now;
             var ls = lockScreen;
             lockScreen = null;
+            automaticEntry = false;
+            // 中途解锁时，旧画面不能再拦鼠标三秒。
+            if (fadingOut != null)
+            {
+                fadingOut.Dispose();
+                fadingOut = null;
+            }
             ls.Leave(() => ls.Dispose());
             var mins = (int)Math.Round((DateTime.Now - lockedAt).TotalMinutes);
             Log.Write("解锁（" + why + "），这次托管 " + mins + " 分钟，送出 " + sent + " 条");
-            menuWindow.Summary = "上次托管 " + lockedAt.ToString("HH:mm") + " 起 " + mins + " 分钟，送出 " + sent + " 条";
+            summary = "上次托管 " + lockedAt.ToString("HH:mm") + " 起 " + mins + " 分钟，送出 " + sent + " 条";
             UpdateTray();
             string tip = sent > 0 ? "托管期间送出了 " + sent + " 条消息。" : "托管期间没有要送的消息。";
             if (waiting.Count > 0) tip += "\n" + WaitingText() + "。";
@@ -347,22 +529,11 @@ namespace CodexAwaySteer
             {
                 summaryFile = AwayState.WriteSummary(lockedAt, decisions);
                 tip += "\n托管期间" + AwayState.CountText(decisions) + (summaryFile != null ? "，点这里查看。" : "。");
-                menuWindow.Summary += "，" + AwayState.CountText(decisions);
+                summary += "，" + AwayState.CountText(decisions);
                 Log.Write("托管期间" + AwayState.CountText(decisions));
             }
             tray.ShowBalloonTip(decisions.Count > 0 ? 10000 : 4000, "托管已解除", tip, ToolTipIcon.None);
             waiting.Clear();
-        }
-
-        void OpenLog()
-        {
-            try
-            {
-                var f = Log.TodayFile;
-                if (!System.IO.File.Exists(f)) Log.Write("打开记录");
-                Process.Start("notepad.exe", "\"" + f + "\"");
-            }
-            catch { }
         }
 
         void ExitAfterUnlock()
@@ -382,6 +553,8 @@ namespace CodexAwaySteer
         {
             Unlock("退出程序");
             if (worker != null) worker.Stop();
+            if (auto != null) auto.Stop();
+            trayClicks.Dispose();
             guard.Dispose();
             tray.Visible = false;
             tray.Dispose();

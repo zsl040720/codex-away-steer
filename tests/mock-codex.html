@@ -36,7 +36,7 @@
 <script>
 'use strict';
 const tag = location.hash.slice(1);
-const names = ['原对话', '对话甲', '对话乙', '引导', '空队列'];
+const names = ['原对话', '对话甲', '对话乙', '引导', '空队列', '自动测试'];
 const left = [0, 2, 1, 0, 0];
 const sent = [0, 0, 0, 0, 0];
 const order = [];
@@ -80,10 +80,16 @@ document.addEventListener('click', e => {
   if (b.dataset.thread !== undefined) {
     current = Number(b.dataset.thread);
     route.push(current);
-    if (current > 2) wrong++;
+    if (current === 5 && left[5] === undefined) { left[5] = 2; sent[5] = 0; }
+    if (current > 2 && current !== 5) wrong++;
   } else if (b.dataset.steer && left[current] > 0) {
-    order.push(b.dataset.msg);
-    if (b.dataset.idx !== '0') wrong++; // 没点最上面（最早）那条
+    if (current === 5) {
+      order.push(b.dataset.idx === '1' ? '自' : '客');
+      if (b.dataset.idx !== '1') wrong++;
+    } else {
+      order.push(b.dataset.msg);
+      if (b.dataset.idx !== '0') wrong++; // 普通托管先点最上面（最早）那条
+    }
     left[current]--;
     sent[current]++;
   } else {

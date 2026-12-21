@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -8,14 +9,40 @@ namespace CodexAwaySteer
 {
     sealed class Settings
     {
+        public bool AutoContinue = false;
+        public List<string> WatchExtra = new List<string>(), WatchSkip = new List<string>();
         public bool IdleAuto = true;
         public bool AutoStart = true;
+        public int IdleMinutes = 10;                 // 5 / 10 / 20 / 30
+        public AutoMode Mode = AutoMode.Schedule;    // 自动托管用哪种
+        public int DarkFrom = 23 * 60, DarkTo = 7 * 60; // 固定时间：暗屏时段（一天里的分钟数）
+        public string City = "北京";                 // 日出日落：城市
+        public int SunDelay = 0;                     // 日出日落：日落后推迟多少分钟才变暗
+        public static readonly int[] IdleChoices = { 5, 10, 20, 30 };
         public HotkeySpec GlowKey = HotkeySpec.DefaultGlow, DarkKey = HotkeySpec.DefaultDark;
         public bool FirstRun { get; private set; }
         readonly string file;
         internal static bool Simulating;
 
         Settings(string dataDir) { file = Path.Combine(dataDir, "settings.ini"); }
+
+        static int Minutes(string value, int max, int fallback)
+        {
+            int n;
+            return int.TryParse(value, out n) && n >= 0 && n <= max && n % 30 == 0 ? n : fallback;
+        }
+
+        static List<string> WatchIds(string value)
+        {
+            var ids = new List<string>();
+            foreach (string raw in value.Split(','))
+            {
+                Guid id;
+                if (Guid.TryParseExact(raw.Trim(), "D", out id) && id != Guid.Empty && !ids.Contains(id.ToString()))
+                    ids.Add(id.ToString());
+            }
+            return ids;
+        }
 
         public static Settings Load(string dataDir)
         {
@@ -37,6 +64,28 @@ namespace CodexAwaySteer
                     if (HotkeySpec.TryParse(value, out hotkey)) s.DarkKey = hotkey;
                     continue;
                 }
+                switch (key.ToUpperInvariant())
+                {
+                    case "WATCHEXTRA": s.WatchExtra = WatchIds(value); continue;
+                    case "WATCHSKIP": s.WatchSkip = WatchIds(value); continue;
+                    case "AUTOCONTINUE":
+                        s.AutoContinue = value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase);
+                        continue;
+                    case "IDLEMINUTES":
+                        int n;
+                        s.IdleMinutes = int.TryParse(value, out n) && Array.IndexOf(IdleChoices, n) >= 0 ? n : 10;
+                        continue;
+                    case "DARKFROM": s.DarkFrom = Minutes(value, 1439, 23 * 60); continue;
+                    case "DARKTO": s.DarkTo = Minutes(value, 1439, 7 * 60); continue;
+                    case "SUNDELAY": s.SunDelay = Minutes(value, 180, 0); continue;
+                    case "CITY": s.City = Sun.Cities[Sun.IndexOf(value)].Name; continue;
+                    case "AUTOMODE":
+                        AutoMode m;
+                        // Enum.TryParse 也接受数字和逗号拼接，配置文件只认四个模式名。
+                        s.Mode = Enum.TryParse(value, true, out m) && Enum.IsDefined(typeof(AutoMode), m) &&
+                            m.ToString().Equals(value, StringComparison.OrdinalIgnoreCase) ? m : AutoMode.Schedule;
+                        continue;
+                }
                 bool on;
                 if (value == "1" || value == "0") on = value == "1";
                 else if (!bool.TryParse(value, out on)) continue;
@@ -53,7 +102,11 @@ namespace CodexAwaySteer
             try
             {
                 File.WriteAllText(tmp, "IdleAuto=" + IdleAuto + "\r\nAutoStart=" + AutoStart +
-                    "\r\nGlowKey=" + GlowKey.Serialize() + "\r\nDarkKey=" + DarkKey.Serialize() + "\r\n",
+                    "\r\nAutoContinue=" + AutoContinue + "\r\nWatchExtra=" + string.Join(",", WatchExtra) +
+                    "\r\nWatchSkip=" + string.Join(",", WatchSkip) +
+                    "\r\nGlowKey=" + GlowKey.Serialize() + "\r\nDarkKey=" + DarkKey.Serialize() +
+                    "\r\nIdleMinutes=" + IdleMinutes + "\r\nAutoMode=" + Mode + "\r\nDarkFrom=" + DarkFrom + "\r\nDarkTo=" + DarkTo +
+                    "\r\nCity=" + City + "\r\nSunDelay=" + SunDelay + "\r\n",
                     new UTF8Encoding(false));
                 if (File.Exists(file)) File.Replace(tmp, file, null);
                 else File.Move(tmp, file);

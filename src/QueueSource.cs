@@ -16,6 +16,7 @@ namespace CodexAwaySteer
         public string Id;
         public string Name;
         public int Count;
+        public AppServerQueue.Entry[] Entries;
         // 最早那条排队消息排进去的时刻（毫秒）。排队项编号是 UUIDv7，前 48 位就是时间；
         // 读不出来时为 long.MaxValue，排在最后。只用编号，不碰正文。
         public long Oldest = long.MaxValue;
@@ -29,16 +30,26 @@ namespace CodexAwaySteer
         List<QueuedThread> Scan(CancellationToken token);
     }
 
+    interface IContinueQueue : IDisposable
+    {
+        AppServerQueue.Entry[] List(string threadId);
+        AppServerQueue.Entry Add(string threadId, string clientId);
+        bool Delete(string threadId, string queuedId);
+    }
+
     // 真实模式：起一个独立的 codex app-server，
-    // 列出最近的对话，逐个查排队条数。不恢复对话、不启动模型、不改队列。
+    // 列出最近的对话，逐个查排队条数。普通扫描不改队列，只有自动继续单独调用 Add 和 Delete。
     class AppServerQueue : IQueueSource
     {
-        readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 };
 
         // 服务端可能附带 preview、input 等正文。只映射必要的字段；
         // 排队项只映射编号（用来排先后），正文字段不映射。不要把响应或异常原文写进日志。
         [DataContract]
-        internal sealed class Entry { [DataMember] public string id { get; set; } }
+        internal sealed class Entry
+        {
+            [DataMember] public string id { get; set; }
+            [DataMember] public string clientUserMessageId { get; set; }
+        }
 
         // UUIDv7：前 12 位十六进制是毫秒时间戳。不是 v7 的返回 long.MaxValue。
         internal static long UuidV7Millis(string id)
@@ -87,9 +98,12 @@ namespace CodexAwaySteer
         }
 
         [DataContract]
-        sealed class Result<T>
+        internal sealed class Result<T>
         {
             [DataMember] public T[] data { get; set; }
+            [DataMember] public string nextCursor { get; set; }
+            [DataMember] public Entry queuedSubmission { get; set; }
+            [DataMember] public bool? deleted { get; set; }
         }
 
         [DataContract]
@@ -103,6 +117,13 @@ namespace CodexAwaySteer
 
         internal static T[] ReadReply<T>(TextReader reader, int seq, CancellationToken token, bool initializing = false)
         {
+            var data = ReadResult<T>(reader, seq, token).data;
+            if (data == null && !initializing) throw new InvalidDataException("队列接口缺少列表");
+            return data;
+        }
+
+        internal static Result<T> ReadResult<T>(TextReader reader, int seq, CancellationToken token)
+        {
             var serializer = new DataContractJsonSerializer(typeof(Reply<T>));
             string line;
             while ((line = reader.ReadLine()) != null)
@@ -113,8 +134,7 @@ namespace CodexAwaySteer
                     r = (Reply<T>)serializer.ReadObject(stream);
                 if (r == null || r.method != null || !object.Equals(r.id, seq)) continue;
                 if (r.error != null || r.result == null) throw new InvalidDataException("队列接口返回错误");
-                if (r.result.data == null && !initializing) throw new InvalidDataException("队列接口缺少列表");
-                return r.result.data;
+                return r.result;
             }
             throw new EndOfStreamException("app-server 提前退出");
         }
@@ -135,67 +155,112 @@ namespace CodexAwaySteer
             return best;
         }
 
-        public List<QueuedThread> Scan(CancellationToken token)
+        // 一次扫描或一次操作共用一条独立 stdio 连接。仅排固定的“继续”，不接收外部正文。
+        internal sealed class Session : IContinueQueue
         {
-            token.ThrowIfCancellationRequested();
-            var exe = FindCodex();
-            if (exe == null) throw new Exception("找不到 codex.exe");
-            var psi = new ProcessStartInfo(exe, "app-server --stdio")
+            readonly JavaScriptSerializer json = new JavaScriptSerializer();
+            readonly CancellationToken token;
+            readonly Process proc;
+            readonly Timer killer;
+            readonly CancellationTokenRegistration cancel;
+            readonly StreamWriter stdin;
+            int seq;
+
+            public Session(CancellationToken token, int limitMs = 8000)
             {
-                UseShellExecute = false,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-                StandardOutputEncoding = new UTF8Encoding(false),
-                WorkingDirectory = Path.GetDirectoryName(exe)
-            };
-            using (var proc = Process.Start(psi))
-            {
-                // 防止卡死：最多 8 秒；离开模式一关也立刻结束。
-                var killer = new Timer(_ => { try { proc.Kill(); } catch { } }, null, 8000, Timeout.Infinite);
-                var reg = token.Register(() => { try { proc.Kill(); } catch { } });
-                proc.ErrorDataReceived += (s, e) => { };
-                proc.BeginErrorReadLine();
-                var stdin = new StreamWriter(proc.StandardInput.BaseStream, new UTF8Encoding(false));
+                this.token = token;
+                token.ThrowIfCancellationRequested();
+                var exe = FindCodex();
+                if (exe == null) throw new FileNotFoundException();
+                proc = Process.Start(new ProcessStartInfo(exe, "app-server --stdio") {
+                    UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
+                    RedirectStandardError = true, CreateNoWindow = true,
+                    StandardOutputEncoding = new UTF8Encoding(false), WorkingDirectory = Path.GetDirectoryName(exe)
+                });
                 try
                 {
-                    int seq = 0;
-                    Action<string, object> send = (method, prm) =>
-                    {
-                        token.ThrowIfCancellationRequested();
-                        seq++;
-                        var msg = new Dictionary<string, object> { { "method", method }, { "params", prm }, { "id", seq } };
-                        stdin.Write(json.Serialize(msg) + "\n");
-                        stdin.Flush();
-                    };
-
-                    send("initialize", new Dictionary<string, object> {
-                        { "clientInfo", new Dictionary<string, object> { { "name", "codex_away_steer" }, { "version", "1.0" } } },
-                        { "capabilities", new Dictionary<string, object> { { "experimentalApi", true } } } });
-                    ReadReply<Entry>(proc.StandardOutput, seq, token, true);
+                    killer = new Timer(_ => Kill(), null, limitMs, Timeout.Infinite);
+                    cancel = token.Register(Kill);
+                    proc.ErrorDataReceived += (s, e) => { };
+                    proc.BeginErrorReadLine();
+                    stdin = new StreamWriter(proc.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
+                    Call<Entry>("initialize", new {
+                        clientInfo = new { name = "codex_away_steer", version = "1.0" },
+                        capabilities = new { experimentalApi = true }
+                    });
                     stdin.Write("{\"method\":\"initialized\",\"params\":{}}\n");
-                    stdin.Flush();
+                }
+                catch { Dispose(); throw; }
+            }
 
-                    send("thread/list", new Dictionary<string, object> { { "limit", 60 } });
-                    var threads = MapThreads(ReadReply<ThreadInfo>(proc.StandardOutput, seq, token));
-                    foreach (var t in threads)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        send("thread/queue/list", new Dictionary<string, object> { { "threadId", t.Id }, { "limit", 50 } });
-                        var items = ReadReply<Entry>(proc.StandardOutput, seq, token);
-                        t.Count = items.Length;
-                        foreach (var e in items) t.Oldest = Math.Min(t.Oldest, UuidV7Millis(e.id));
-                    }
-                    return threads;
-                }
-                finally
+            void Kill() { try { proc.Kill(); } catch { } }
+
+            internal Result<T> Call<T>(string method, object args)
+            {
+                token.ThrowIfCancellationRequested();
+                stdin.Write(json.Serialize(new { method = method, @params = args, id = ++seq }) + "\n");
+                return ReadResult<T>(proc.StandardOutput, seq, token);
+            }
+
+            public Entry[] List(string threadId)
+            {
+                var items = new List<Entry>();
+                string cursor = null;
+                do
                 {
-                    reg.Dispose();
-                    killer.Dispose();
-                    try { stdin.Close(); } catch { }
-                    try { if (!proc.WaitForExit(500)) proc.Kill(); } catch { }
+                    var r = Call<Entry>("thread/queue/list", new { threadId = threadId, limit = 50, cursor = cursor });
+                    if (r.data == null || (cursor != null && cursor == r.nextCursor)) throw new InvalidDataException();
+                    items.AddRange(r.data);
+                    cursor = r.nextCursor;
+                } while (!string.IsNullOrEmpty(cursor));
+                return items.ToArray();
+            }
+
+            internal static object AddArgs(string threadId, string clientId)
+            {
+                return new { threadId = threadId, clientUserMessageId = clientId,
+                    input = new[] { new { type = "text", text = "继续", text_elements = new object[0] } } };
+            }
+
+            public Entry Add(string threadId, string clientId)
+            {
+                var item = Call<Entry>("thread/queue/add", AddArgs(threadId, clientId)).queuedSubmission;
+                if (item == null || item.clientUserMessageId != clientId || string.IsNullOrEmpty(item.id))
+                    throw new InvalidDataException();
+                return item;
+            }
+
+            public bool Delete(string threadId, string queuedId)
+            {
+                return Call<Entry>("thread/queue/delete", new {
+                    threadId = threadId, queuedSubmissionId = queuedId
+                }).deleted == true;
+            }
+
+            public void Dispose()
+            {
+                cancel.Dispose();
+                try { if (stdin != null) stdin.Close(); } catch { }
+                try { if (!proc.WaitForExit(500)) Kill(); } catch { }
+                if (killer != null) killer.Dispose();
+                proc.Dispose();
+            }
+        }
+
+        public List<QueuedThread> Scan(CancellationToken token)
+        {
+            using (var api = new Session(token))
+            {
+                var data = api.Call<ThreadInfo>("thread/list", new { limit = 60 }).data;
+                if (data == null) throw new InvalidDataException();
+                var threads = MapThreads(data);
+                foreach (var t in threads)
+                {
+                    t.Entries = api.List(t.Id);
+                    t.Count = t.Entries.Length;
+                    foreach (var e in t.Entries) t.Oldest = Math.Min(t.Oldest, UuidV7Millis(e.id));
                 }
+                return threads;
             }
         }
     }

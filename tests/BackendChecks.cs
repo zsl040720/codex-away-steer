@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Threading;
+using System.Windows.Forms;
 
 namespace CodexAwaySteer
 {
@@ -57,7 +59,6 @@ namespace CodexAwaySteer
                 "零队列上报批准名单，排除普通提问和子任务，下一轮清空");
         }
 
-        [STAThread]
         // 托管状态和代选记录：格式要和 hooks\away_hook.py 对得上
         static void CheckAwayState(string dir)
         {
@@ -94,9 +95,201 @@ namespace CodexAwaySteer
                 text.Contains("想改回去：改成乙") && !text.Contains("托管前的旧记录"), "汇总文件写清选项、选了哪个、怎么改回去");
         }
 
+        // 对照 timeanddate.com/sun/china/{beijing,harbin,haikou} 的 2026 年 6、12 月表。
+        // 表中时刻为东八区，比较完整时间（含日期、秒），不先取整到分钟。
+        static void CheckSun(string name, DateTime day, int riseHour, int riseMinute, int setHour, int setMinute)
+        {
+            var city = Sun.Cities[Sun.IndexOf(name)];
+            var midnight = new DateTimeOffset(day, TimeSpan.FromHours(8));
+            DateTime rise, set;
+            bool ok = Sun.Times(day, city.Lat, city.Lon, out rise, out set);
+            double morning = Math.Abs((rise.ToUniversalTime() - midnight.AddMinutes(riseHour * 60 + riseMinute).UtcDateTime).TotalMinutes);
+            double evening = Math.Abs((set.ToUniversalTime() - midnight.AddMinutes(setHour * 60 + setMinute).UtcDateTime).TotalMinutes);
+            Check(city.Name == name && ok && morning <= 3 && evening <= 3,
+                string.Format(CultureInfo.InvariantCulture, "{0} {1:yyyy-MM-dd} 日出/日落偏差 {2:F2}/{3:F2} 分钟",
+                    name, day, morning, evening));
+        }
+
+        static void CheckAutomatic(string dir)
+        {
+            var summer = new DateTime(2026, 6, 21);
+            var winter = new DateTime(2026, 12, 22);
+            CheckSun("北京", summer, 4, 45, 19, 46);
+            CheckSun("北京", winter, 7, 32, 16, 52);
+            CheckSun("哈尔滨", summer, 3, 43, 19, 26);
+            CheckSun("哈尔滨", winter, 7, 11, 15, 52);
+            CheckSun("海口", summer, 6, 0, 19, 20);
+            CheckSun("海口", winter, 7, 9, 18, 4);
+
+            var s = Settings.Load(dir);
+            Check(s.IdleMinutes == 10 && s.Mode == AutoMode.Schedule && s.DarkFrom == 1380 &&
+                s.DarkTo == 420 && s.SunDelay == 0 && s.City == "北京", "自动托管默认值");
+            var day = summer;
+            var night = day.AddHours(23);
+            var morning = day.AddHours(7);
+            Check(AutoStyle.Now(s, night.AddSeconds(-1)) == LockStyle.Glow &&
+                AutoStyle.Now(s, night) == LockStyle.Dark && AutoStyle.Now(s, day) == LockStyle.Dark &&
+                AutoStyle.Now(s, morning.AddSeconds(-1)) == LockStyle.Dark && AutoStyle.Now(s, morning) == LockStyle.Glow,
+                "23:00～07:00 跨午夜，包含开始、不含结束");
+            Check(AutoStyle.AtHeartbeat(s, night, true, LockStyle.Glow) == LockStyle.Dark &&
+                AutoStyle.AtHeartbeat(s, morning, true, LockStyle.Dark) == LockStyle.Glow &&
+                AutoStyle.AtHeartbeat(s, night, false, LockStyle.Glow) == LockStyle.Glow &&
+                AutoStyle.AtHeartbeat(s, morning, false, LockStyle.Dark) == LockStyle.Dark,
+                "按时间：自动进入双向切换，手动进入保持原形态");
+            s.DarkFrom = 420; s.DarkTo = 1380;
+            Check(AutoStyle.Now(s, day) == LockStyle.Glow && AutoStyle.Now(s, morning) == LockStyle.Dark &&
+                AutoStyle.Now(s, night.AddSeconds(-1)) == LockStyle.Dark && AutoStyle.Now(s, night) == LockStyle.Glow,
+                "07:00～23:00 同日边界");
+            s.DarkTo = s.DarkFrom;
+            Check(AutoStyle.Now(s, morning) == LockStyle.Glow && AutoStyle.Now(s, night) == LockStyle.Glow &&
+                AutoStyle.Now(s, day) == LockStyle.Glow, "开始等于结束时全天蓝光");
+            s.Mode = AutoMode.Dark;
+            Check(AutoStyle.Now(s, day) == LockStyle.Dark && AutoStyle.AtHeartbeat(s, day, true, LockStyle.Glow) == LockStyle.Glow,
+                "总是暗屏只在进入时选形态");
+            s.Mode = AutoMode.Glow;
+            Check(AutoStyle.Now(s, night) == LockStyle.Glow && AutoStyle.AtHeartbeat(s, night, true, LockStyle.Dark) == LockStyle.Dark,
+                "总是蓝光只在进入时选形态");
+
+            s.Mode = AutoMode.Sun; s.City = "乌鲁木齐"; s.SunDelay = 180;
+            var city = Sun.Cities[Sun.IndexOf(s.City)];
+            DateTime rise, set, unused;
+            Sun.Times(summer, city.Lat, city.Lon, out unused, out set);
+            Sun.Times(summer.AddDays(1), city.Lat, city.Lon, out rise, out unused);
+            var delayed = set.AddMinutes(180);
+            var midnight = new DateTimeOffset(summer.AddDays(1), TimeSpan.FromHours(8)).LocalDateTime;
+            Check(delayed > midnight && delayed < rise && AutoStyle.Now(s, midnight) == LockStyle.Glow &&
+                AutoStyle.Now(s, delayed.AddSeconds(-1)) == LockStyle.Glow && AutoStyle.Now(s, delayed) == LockStyle.Dark &&
+                AutoStyle.Now(s, rise.AddSeconds(-1)) == LockStyle.Dark && AutoStyle.Now(s, rise) == LockStyle.Glow,
+                "乌鲁木齐夏至日落推迟 180 分钟，次日凌晨才暗屏、日出结束");
+            Check(AutoStyle.AtHeartbeat(s, delayed, true, LockStyle.Glow) == LockStyle.Dark &&
+                AutoStyle.AtHeartbeat(s, rise, true, LockStyle.Dark) == LockStyle.Glow &&
+                AutoStyle.AtHeartbeat(s, delayed, false, LockStyle.Glow) == LockStyle.Glow &&
+                AutoStyle.AtHeartbeat(s, rise, false, LockStyle.Dark) == LockStyle.Dark,
+                "日出日落：自动进入双向切换，手动进入保持原形态");
+            var before = delayed.Date.AddSeconds(-1);
+            if (before >= set && delayed.Date == rise.Date)
+                Check(AutoStyle.Describe(s, before).StartsWith("明天 " + delayed.ToString("HH:mm")) &&
+                    AutoStyle.Describe(s, delayed.Date).StartsWith("今天 " + delayed.ToString("HH:mm")),
+                    "推迟跨午夜后菜单显示正确日期");
+
+            s.IdleMinutes = 20; s.DarkFrom = 1410; s.DarkTo = 0;
+            s.Save();
+            var loaded = Settings.Load(dir);
+            Check(loaded.Mode == AutoMode.Sun && loaded.IdleMinutes == 20 && loaded.DarkFrom == 1410 &&
+                loaded.DarkTo == 0 && loaded.City == "乌鲁木齐" && loaded.SunDelay == 180, "自动托管设置保存和重载");
+            var path = Path.Combine(dir, "settings.ini");
+            File.WriteAllText(path, "City=无此城市\nAutoMode=unknown\nIdleMinutes=15\nDarkFrom=-1\nDarkTo=1440\nSunDelay=181\n");
+            loaded = Settings.Load(dir);
+            Check(loaded.City == "北京" && loaded.Mode == AutoMode.Schedule && loaded.IdleMinutes == 10 &&
+                loaded.DarkFrom == 1380 && loaded.DarkTo == 420 && loaded.SunDelay == 0, "非法城市、未知模式和越界分钟回到默认值");
+            File.WriteAllText(path, "AutoMode=1\nDarkFrom=31\nDarkTo=59\nSunDelay=95\nIdleMinutes=5\nCity=哈尔滨\n");
+            loaded = Settings.Load(dir);
+            Check(loaded.Mode == AutoMode.Schedule && loaded.DarkFrom == 1380 && loaded.DarkTo == 420 &&
+                loaded.SunDelay == 0 && loaded.IdleMinutes == 5 && loaded.City == "哈尔滨",
+                "非半小时档、数字模式不生效，其他合法项不受影响");
+        }
+
+        static void Pump(int ms)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < ms)
+            {
+                Application.DoEvents();
+                Thread.Sleep(5);
+            }
+            Application.DoEvents();
+        }
+
+        static void CheckWindows(string dir)
+        {
+            // 预览不会执行 Open 里的背景色、图标和 Show。让消息循环里的异常也使检查失败。
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Settings.Simulating = true;
+            Log.Init(dir);
+            var settings = Settings.Load(dir);
+            using (var main = new MainWindow { Cfg = settings, IdleAuto = settings.IdleAuto, AutoStart = settings.AutoStart })
+            {
+                main.Open();
+                Pump(100);
+                Check(main.Visible && main.IsHandleCreated && main.BackColor.A == 255, "真实打开主窗口，背景不透明");
+                foreach (string page in new[] { "托管", "自动托管", "自动继续", "快捷键", "记录", "通用" })
+                {
+                    main.Open(page);
+                    main.Refresh();
+                    Pump(100);
+                    Check(main.Visible && main.IsHandleCreated, "主窗口切页：" + page);
+                }
+                main.Hide();
+                Pump(30);
+                Check(!main.Visible, "主窗口隐藏");
+            }
+
+            using (var menu = new MenuWindow { Cfg = settings })
+            {
+                // Place 未调用 Open 时缩放为 1。直接构造点击点，不移动真实鼠标或任务栏。
+                var screen = Screen.PrimaryScreen;
+                var wa = screen.WorkingArea;
+                const int margin = 24, width = 300, height = 240, gap = 8;
+                Func<Point, Rectangle> cardAt = point => Rectangle.Inflate(
+                    menu.Place(point, screen, width + 2 * margin, height + 2 * margin), -margin, -margin);
+                int center = wa.Left + wa.Width / 2;
+                foreach (int x in new[] { wa.Left + 1, center, wa.Right - 2 })
+                {
+                    var card = cardAt(new Point(x, wa.Bottom));
+                    int expected = Math.Max(wa.Left + gap + width / 2, Math.Min(x, wa.Right - gap - width / 2));
+                    Check(card.Left + card.Width / 2 == expected && card.Bottom == wa.Bottom - gap && wa.Contains(card),
+                        "底部任务栏：点击横坐标 " + x + "，卡片居中或贴边，底部留 8 像素");
+                }
+                var popup = new Point(center, wa.Bottom - 50);
+                var above = cardAt(popup);
+                Check(wa.Contains(above) && above.Bottom < popup.Y && above.Left + above.Width / 2 == popup.X,
+                    "隐藏图标弹层：卡片位于点击位置正上方");
+            }
+        }
+
+        // 走托盘实际使用的 WinForms 定时器，模拟 NotifyIcon 消息，不操作桌面或用户托盘。
+        static void CheckTrayClicks()
+        {
+            var left = new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0);
+            var twice = new MouseEventArgs(MouseButtons.Left, 2, 0, 0, 0);
+            var right = new MouseEventArgs(MouseButtons.Right, 1, 0, 0, 0);
+            int menus = 0, windows = 0;
+            int delay = SystemInformation.DoubleClickTime;
+            using (var clicks = new TrayClicks(() => menus++, () => windows++))
+            {
+                clicks.Click(null, left);
+                Pump(delay / 3);
+                Check(menus == 0 && windows == 0, "托盘第一次单击先等双击，不抢先弹菜单");
+                clicks.DoubleClick(null, twice);
+                Check(menus == 0 && windows == 1, "双击直接打开一次主窗口");
+                Pump(delay + 100);
+                Check(menus == 0 && windows == 1, "双击后没有迟到的小菜单");
+                clicks.Click(null, left);
+                Pump(delay + 100);
+                Check(menus == 1 && windows == 1, "单击超时后只弹一次小菜单");
+                clicks.Click(null, left);
+                clicks.Enabled = false;
+                clicks.Click(null, left);
+                clicks.DoubleClick(null, twice);
+                clicks.Click(null, left);
+                clicks.Enabled = true;
+                Pump(delay + 100);
+                Check(menus == 1 && windows == 1, "托管取消挂起单击，锁定中单击双击无效，解锁不补弹");
+                clicks.Click(null, right);
+                clicks.DoubleClick(null, right);
+                Pump(delay + 100);
+                Check(menus == 1 && windows == 1, "右键不触发左键的两种操作");
+            }
+        }
+
+        [STAThread]
         static int Main(string[] args)
         {
             Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+            if (args[0] == "--own") { ContinueChecks.SimWindow(args[1], Check); return 0; }
+            if (args[0] == "--windows") { CheckWindows(args[1]); return 0; }
             if (args[0] == "--keys") { new HotkeyChecks().Run(Check); return 0; }
             if (args.Length == 2) { CheckWaiting(args[0], args[1]); return 0; }
             CheckWaiting(null, null);
@@ -120,6 +313,8 @@ namespace CodexAwaySteer
             Check(AppServerQueue.ReadReply<AppServerQueue.Entry>(queue, 3, token).Length == 2, "排队条数与嵌套正文隔离");
 
             Settings.Simulating = true;
+            CheckTrayClicks();
+            CheckAutomatic(Path.Combine(dir, "automatic"));
             var a = Settings.Load(dir);
             Check(a.FirstRun && a.AutoStart && a.IdleAuto, "首次运行默认值");
             Check(a.GlowKey.Display == "Ctrl+Alt+L" && a.DarkKey.Display == "Ctrl+Alt+K", "默认快捷键");
@@ -155,6 +350,7 @@ namespace CodexAwaySteer
             Check(!File.Exists(name(7)) && File.Exists(name(6)) && File.Exists(other) &&
                 File.ReadAllLines(Log.TodayFile).Length == 1, "七天边界、保留非本程序日志、单行写入");
             CheckAwayState(Path.Combine(dir, "away"));
+            ContinueChecks.Run(Path.Combine(dir, "continue"), Check);
             return 0;
         }
     }
