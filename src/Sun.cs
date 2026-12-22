@@ -31,6 +31,15 @@ namespace CodexAwaySteer
             new City("台北", 25.03, 121.57),
         };
 
+        // 和上面一一对应，找城市时用
+        public static readonly string[] Pinyin =
+        {
+            "bei jing", "shang hai", "guang zhou", "shen zhen", "tian jin", "chong qing", "cheng du", "hang zhou", "wu han",
+            "xi an", "nan jing", "chang sha", "zheng zhou", "shen yang", "ha er bin", "chang chun", "ji nan", "qing dao",
+            "he fei", "fu zhou", "xia men", "nan chang", "kun ming", "gui yang", "nan ning", "hai kou", "tai yuan",
+            "shi jia zhuang", "hu he hao te", "lan zhou", "xi ning", "yin chuan", "wu lu mu qi", "la sa", "xiang gang", "ao men", "tai bei",
+        };
+
         public static int IndexOf(string name)
         {
             for (int i = 0; i < Cities.Length; i++) if (Cities[i].Name == name) return i;
@@ -117,18 +126,18 @@ namespace CodexAwaySteer
         {
             switch (s.Mode)
             {
-                case AutoMode.Dark: return "空闲后总是进入暗屏托管";
-                case AutoMode.Glow: return "空闲后总是进入蓝光托管";
+                case AutoMode.Dark: return "始终使用暗屏";
+                case AutoMode.Glow: return "始终使用蓝光";
                 case AutoMode.Sun:
                     {
                         DateTime start, end;
                         if (!SunWindow(s, t, out start, out end))
-                            return "日出日落不可用，" + ScheduleText(s);
+                            return "无法计算日出日落，改为" + ScheduleText(s);
                         if (t >= start && end.Date == t.Date)
-                            return "现在是暗屏时段，" + end.ToString("HH:mm") + " 天亮后换成蓝光";
-                        string from = start.Date > t.Date ? "明天 " : start.Date < t.Date ? "昨天 " : "今天 ";
+                            return "现在使用暗屏，" + end.ToString("HH:mm") + " 日出后使用蓝光";
+                        string from = start.Date > t.Date ? "明晚 " : start.Date < t.Date ? "昨晚 " : "今晚 ";
                         string to = end.Date == start.Date ? " 至 " : " 至次日 ";
-                        return from + start.ToString("HH:mm") + to + end.ToString("HH:mm") + " 暗屏，其余时间蓝光";
+                        return from + start.ToString("HH:mm") + to + end.ToString("HH:mm") + " 使用暗屏，其余时间使用蓝光";
                     }
             }
             return ScheduleText(s);
@@ -136,12 +145,12 @@ namespace CodexAwaySteer
 
         static string ScheduleText(Settings s)
         {
-            if (s.DarkFrom == s.DarkTo) return "开始和结束一样，等于全天蓝光";
-            return (s.DarkFrom < s.DarkTo ? "每天 " : "每晚 ") + Hm(s.DarkFrom) + (s.DarkFrom < s.DarkTo ? " 至 " : " 至次日 ") + Hm(s.DarkTo) + " 暗屏，其余时间蓝光";
+            if (s.DarkFrom == s.DarkTo) return "开始和结束时间相同，全天使用蓝光";
+            return (s.DarkFrom < s.DarkTo ? "每天 " : "每晚 ") + Hm(s.DarkFrom) + (s.DarkFrom < s.DarkTo ? " 至 " : " 至次日 ") + Hm(s.DarkTo) + " 使用暗屏，其余时间使用蓝光";
         }
 
         public static string Hm(int minutes) { minutes = ((minutes % 1440) + 1440) % 1440; return (minutes / 60).ToString("00") + ":" + (minutes % 60).ToString("00"); }
 
-        public static string DelayText(int m) { return m == 0 ? "准时" : m % 60 == 0 ? m / 60 + " 小时" : m < 60 ? m + " 分钟" : (m / 60.0).ToString("0.#") + " 小时"; }
+        public static string DelayText(int m) { return m == 0 ? "日落时" : "日落后 " + (m < 60 ? m + " 分钟" : (m / 60.0).ToString("0.#") + " 小时"); }
     }
 }

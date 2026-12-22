@@ -10,9 +10,10 @@ namespace CodexAwaySteer
     sealed class Settings
     {
         public bool AutoContinue = false;
-        public List<string> WatchExtra = new List<string>(), WatchSkip = new List<string>();
+        public List<string> WatchSkip = new List<string>();
         public bool IdleAuto = true;
         public bool AutoStart = true;
+        public bool HudTip;                          // 「配合 Agent HUD 使用」自动弹过没有
         public int IdleMinutes = 10;                 // 5 / 10 / 20 / 30
         public AutoMode Mode = AutoMode.Schedule;    // 自动托管用哪种
         public int DarkFrom = 23 * 60, DarkTo = 7 * 60; // 固定时间：暗屏时段（一天里的分钟数）
@@ -68,7 +69,6 @@ namespace CodexAwaySteer
                 }
                 switch (key.ToUpperInvariant())
                 {
-                    case "WATCHEXTRA": s.WatchExtra = WatchIds(value); continue;
                     case "WATCHSKIP": s.WatchSkip = WatchIds(value); continue;
                     case "AUTOCONTINUE":
                         s.AutoContinue = value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase);
@@ -96,6 +96,7 @@ namespace CodexAwaySteer
                 if (value == "1" || value == "0") on = value == "1";
                 else if (!bool.TryParse(value, out on)) continue;
                 if (key.Equals("IdleAuto", StringComparison.OrdinalIgnoreCase)) s.IdleAuto = on;
+                if (key.Equals("HudTip", StringComparison.OrdinalIgnoreCase)) s.HudTip = on;
                 if (key.Equals("AutoStart", StringComparison.OrdinalIgnoreCase)) s.AutoStart = on;
             }
             return s;
@@ -108,8 +109,7 @@ namespace CodexAwaySteer
             try
             {
                 File.WriteAllText(tmp, "IdleAuto=" + IdleAuto + "\r\nAutoStart=" + AutoStart +
-                    "\r\nAutoContinue=" + AutoContinue + "\r\nWatchExtra=" + string.Join(",", WatchExtra) +
-                    "\r\nWatchSkip=" + string.Join(",", WatchSkip) +
+                    "\r\nHudTip=" + HudTip + "\r\nAutoContinue=" + AutoContinue + "\r\nWatchSkip=" + string.Join(",", WatchSkip) +
                     "\r\nGlowKey=" + GlowKey.Serialize() + "\r\nDarkKey=" + DarkKey.Serialize() +
                     "\r\nPinGrace=" + PinGrace + "\r\nIdleMinutes=" + IdleMinutes + "\r\nAutoMode=" + Mode + "\r\nDarkFrom=" + DarkFrom + "\r\nDarkTo=" + DarkTo +
                     "\r\nCity=" + City + "\r\nSunDelay=" + SunDelay + "\r\n",

@@ -120,7 +120,7 @@ namespace CodexAwaySteer
             if (wrong) { Wrong(stage == 0 ? "密码不对，还能试 4 次" : "两次不一样，请重新设一个"); shake = 0.6f; }
         }
 
-        public void Paint(Graphics g, Kit kit, float w, float h)
+        public void Paint(Graphics g, Kit kit, RectangleF win, System.Drawing.Drawing2D.GraphicsPath shape)
         {
             if (shown <= 0 || gate == null) return;
             // 小窗开着时，下面的控件都不能点
@@ -128,9 +128,9 @@ namespace CodexAwaySteer
                 if (!it.Key.StartsWith(Prefix, StringComparison.Ordinal)) { it.R = RectangleF.Empty; it.Hover = it.Down = false; }
             var T = kit.T;
             float s = kit.S, e = Draw.Ease(shown), pe = Draw.Ease(padT);
-            using (var b = new SolidBrush(Color.FromArgb((int)((T.Dark ? 130 : 80) * e), 0, 0, 0))) g.FillRectangle(b, 0, 0, w, h);
+            using (var b = new SolidBrush(Color.FromArgb((int)((T.Dark ? 130 : 80) * e), 0, 0, 0))) g.FillPath(b, shape);
             float cw = 340 * s, ch = (206 + 214 * pe) * s;
-            var card = new RectangleF((w - cw) / 2, (h - ch) / 2 + (1 - e) * 10 * s, cw, ch);
+            var card = new RectangleF(win.Left + (win.Width - cw) / 2, win.Top + (win.Height - ch) / 2 + (1 - e) * 10 * s, cw, ch);
             kit.DimK = e;
             Draw.Shadow(g, card, 14 * s, 20 * s, 0.35f * e, 6 * s);
             Draw.Fill(g, card, 14 * s, Draw.Alpha(Color.FromArgb(255, T.Panel), e));
@@ -141,7 +141,7 @@ namespace CodexAwaySteer
             using (var small = new Font("Microsoft YaHei UI", 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var num = new Font("Segoe UI", 17 * s, FontStyle.Regular, GraphicsUnit.Pixel))
             {
-                string[] titles = { "先输入现在的密码", goal == Goal.Set ? "设一个解锁密码" : "设一个新密码", "再输一遍" };
+                string[] titles = { "输入当前密码", goal == Goal.Set ? "设置解锁密码" : "设置新密码", "再次输入" };
                 Draw.Text(g, titles[stage], title, kit.Dm(T.Text), new RectangleF(x, y, iw, 24 * s), StringAlignment.Near);
                 y += 36 * s;
                 var row = new RectangleF(x, y, iw, 46 * s);
@@ -151,7 +151,7 @@ namespace CodexAwaySteer
                 y += 56 * s;
                 int wait = stage == 0 ? gate.WaitSeconds : 0;
                 string hint = wait > 0 ? "连错 5 次，等 " + wait + " 秒再试" : msg != "" ? msg :
-                    stage == 1 ? "4～6 位数字，直接敲键盘；没键盘就点右边的小键盘" : stage == 2 ? "和刚才输的一样就行" : "直接敲键盘；没键盘就点右边的小键盘";
+                    stage == 1 ? "输入 4～6 位数字，也可点右侧图标用鼠标输入" : stage == 2 ? "请与刚才的密码保持一致" : "使用键盘输入，也可点右侧图标用鼠标输入";
                 Draw.Text(g, hint, small, kit.Dm(wait > 0 || (bad && msg != "") ? T.Danger : T.Sub), new RectangleF(x, y, iw, 18 * s), StringAlignment.Near);
                 y += 28 * s;
                 if (pe > 0)
@@ -173,13 +173,13 @@ namespace CodexAwaySteer
                     var it = kit[Prefix + "next"];
                     kit.Place(it, nr, can);
                     Color bg = Draw.Mix(Draw.Mix(T.Accent, Color.White, can ? it.HoverT * 0.12f : 0), Color.Black, can ? it.DownT * 0.15f : 0);
-                    Draw.Fill(g, nr, 8 * s, kit.Dm(can ? bg : T.Track));
+                    Draw.Fill(g, nr, bh / 2, kit.Dm(can ? bg : T.Track));
                     Draw.Text(g, "下一步", body, kit.Dm(can ? T.AccentText : T.Sub), nr, StringAlignment.Center);
                 }
                 var cr = stage == 1 ? new RectangleF(nr.Left - 10 * s - bw, nr.Top, bw, bh) : nr;
                 var ci = kit[Prefix + "cancel"];
                 kit.Place(ci, cr);
-                Draw.Fill(g, cr, 8 * s, kit.Dm(Draw.Mix(Draw.Mix(T.Card, T.CardHover, ci.HoverT), T.CardDown, ci.DownT)));
+                Draw.Fill(g, cr, bh / 2, kit.Dm(Draw.Mix(Draw.Mix(T.Card, T.CardHover, ci.HoverT), T.CardDown, ci.DownT)));
                 Draw.Text(g, "取消", body, kit.Dm(T.Text), cr, StringAlignment.Center);
             }
             kit.DimK = 1;

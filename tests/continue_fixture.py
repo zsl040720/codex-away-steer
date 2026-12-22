@@ -47,7 +47,8 @@ with sqlite3.connect(root / "thread_history_1.sqlite") as db:
     db.execute("INSERT INTO thread_turns VALUES (?,?,?,?,?,?)", (key(1),"old","completed",1,None,now))
 
 with sqlite3.connect(root / "logs_2.sqlite") as db:
-    db.execute("CREATE TABLE logs(id INTEGER,thread_id TEXT,target TEXT,feedback_log_body TEXT)")
-    for i, turn, delay in [(1,101,"20s"),(2,101,"368s"),(3,102,"500ms")]:
-        db.execute("INSERT INTO logs VALUES (?,?,?,?)", (i,key(1),"codex_core::responses_retry",
-                   f'turn_id={key(turn)} error_kind="server_overloaded" delay={delay} retries=1'))
+    db.execute("CREATE TABLE logs(id INTEGER,thread_id TEXT,target TEXT,feedback_log_body TEXT,ts INTEGER)")
+    # 对话12：五分钟前重试过，之后又有进度，属于过时的繁忙记录
+    for i, thread, turn, delay, ts in [(1,1,101,"20s",now-20),(2,1,101,"368s",now-20),(3,1,102,"500ms",now-20),(4,12,112,"368s",now-300)]:
+        db.execute("INSERT INTO logs VALUES (?,?,?,?,?)", (i,key(thread),"codex_core::responses_retry",
+                   f'turn_id={key(turn)} error_kind="server_overloaded" delay={delay} retries=1', ts))

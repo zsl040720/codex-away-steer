@@ -261,10 +261,16 @@ namespace CodexAwaySteer
                 .ToList();
         }
 
+        // 没送到的原因，只给记录用；每个线程各记各的。
+        internal const string NotGone = "点了引导，但没看到它消失";
+        [ThreadStatic] internal static string Why;
+        static bool Fail(string why) { Why = why; return false; }
+
         // 自动继续只允许操作已经核对过的队尾。桌面可能晚于 app-server 收到队列变化。
         public bool SteerOwn(string name, int count, Func<bool> stillOurs, Func<bool> allowed, CancellationToken token)
         {
-            if (!allowed() || !Attach()) return false;
+            if (!allowed()) return false;
+            if (!Attach()) return Fail("没找到 Codex 窗口");
             bool minimized = Minimized;
             string original = null;
             try
@@ -276,11 +282,14 @@ namespace CodexAwaySteer
                     if (token.WaitHandle.WaitOne(1000)) token.ThrowIfCancellationRequested();
                 }
                 original = CurrentThreadName();
-                if (original == null || !allowed()) return false;
-                if (original != name && (!CanReturnTo(original) || !OpenThread(name, token, allowed))) return false;
-                for (int i = 0; i < 12; ++i)
+                if (original == null) return Fail("没认出当前对话");
+                if (!allowed()) return false;
+                if (original != name && !CanReturnTo(original)) return Fail("侧栏里找不到当前对话，怕切不回来");
+                if (original != name && !OpenThread(name, token, allowed)) return Fail("没能切到这个对话");
+                for (int i = 0; i < 30; ++i) // 桌面显示新排的那条有时要好几秒
                 {
-                    if (!allowed() || CurrentThreadName() != name) return false;
+                    if (!allowed()) return false;
+                    if (CurrentThreadName() != name) return Fail("对话被切走了");
                     var buttons = SteerButtons();
                     if (buttons.Count == count)
                     {
@@ -297,7 +306,7 @@ namespace CodexAwaySteer
                     }
                     if (token.WaitHandle.WaitOne(200)) token.ThrowIfCancellationRequested();
                 }
-                return false;
+                return Fail("6 秒内没等到「引导」按钮，看到 " + SteerButtons().Count + " 个，应有 " + count + " 个");
             }
             finally
             {
@@ -325,7 +334,7 @@ namespace CodexAwaySteer
                 if (SteerButtons().Count < before && CurrentThreadName() == threadName && SameWindow())
                     return true;
             }
-            return false;
+            return Fail(NotGone);
         }
 
         // 独立 app-server 可能只知道 notLoaded。只看已经显示的对话，

@@ -226,7 +226,7 @@ namespace CodexAwaySteer
     class UnlockPanel : LayeredWindow
     {
         public event Action Unlocked;
-        public int SentCount;
+        public string CountText = "已送出 0 条";
         public string Last = "";     // 最近送出：对话名 · 时间
         public string Status = "等着排队消息";
         public string KeyHint = "";  // 「也可以按 … 解锁」，按实际设置的快捷键生成；没设快捷键就不显示
@@ -401,7 +401,7 @@ namespace CodexAwaySteer
                     Draw.Fill(g, new RectangleF(row1.Left, row1.Top + (row1.Height - dot) / 2, dot, dot), dot / 2, theme.Accent);
                     string mode = Style == LockStyle.Dark ? "暗屏托管中" : "蓝光托管中";
                     Draw.Text(g, mode, title, theme.Text, new RectangleF(row1.Left + dot + 8 * s, row1.Top, row1.Width, row1.Height), StringAlignment.Near);
-                    Draw.Text(g, "已送出 " + SentCount + " 条", body, theme.Sub, row1, StringAlignment.Far);
+                    Draw.Text(g, CountText, body, theme.Sub, row1, StringAlignment.Far);
 
                     // 第二行：最近一条 / 当前在干什么
                     var row2 = new RectangleF(row1.Left, row1.Bottom + 6 * s, row1.Width, 20 * s);
@@ -502,7 +502,7 @@ namespace CodexAwaySteer
         float enter;        // 进场 0..1
         bool leaving;
         float leave = 0;
-        int sent;
+        string count = "已送出 0 条";
         Catcher primary;
 
         // 暗屏：安静时 95% 黑，唤醒后 62% 黑。蓝光：盖子几乎全透明（只为挡点击）。
@@ -611,10 +611,16 @@ namespace CodexAwaySteer
             if (!leaving) panel.ShowPanel();
         }
 
-        public void SetCount(int n, string last)
+        // 自动发的「继续」单独算；没发过就不显示，免得多一串 0。
+        internal static string Counts(int sent, int continued, int recovered)
         {
-            sent = n;
-            panel.SentCount = n;
+            return "已送出 " + sent + " 条" + (continued == 0 ? "" : " · 继续 " + continued + " 次 · 恢复 " + recovered + " 次");
+        }
+
+        public void SetCount(string text, string last)
+        {
+            count = text;
+            panel.CountText = text;
             if (last != null) panel.Last = last;
             panel.Kick();
             UpdateQuiet();
@@ -623,8 +629,8 @@ namespace CodexAwaySteer
         // 换形态时把上一个画面的数字接过来
         public void CopyFrom(LockScreen o)
         {
-            sent = o.sent;
-            panel.SentCount = o.panel.SentCount; panel.Last = o.panel.Last; panel.Status = o.panel.Status;
+            count = o.count;
+            panel.CountText = o.panel.CountText; panel.Last = o.panel.Last; panel.Status = o.panel.Status;
             panel.PadOpen = o.panel.PadOpen;
             panel.Decisions = o.panel.Decisions; panel.Waiting = o.panel.Waiting;
             UpdateQuiet();
@@ -638,7 +644,7 @@ namespace CodexAwaySteer
         void UpdateQuiet()
         {
             if (Style != LockStyle.Dark) return;
-            primary.QuietText = "托管中 · 已送出 " + sent + " 条";
+            primary.QuietText = "托管中 · " + count;
             primary.Invalidate();
         }
 

@@ -17,17 +17,16 @@ namespace CodexAwaySteer
         {
             Check = check;
             var cfg = Settings.Load(root);
-            Check(!cfg.AutoContinue && cfg.WatchSkip.Count + cfg.WatchExtra.Count == 0, "自动继续默认关闭");
+            Check(!cfg.AutoContinue && cfg.WatchSkip.Count == 0, "自动继续默认关闭");
             cfg.AutoContinue = true;
-            cfg.WatchExtra.Add(id);
+            cfg.WatchSkip.Add(id);
             cfg.WatchSkip.Add(Guid.NewGuid().ToString());
             cfg.Save();
             var copy = Settings.Load(root);
-            Check(copy.AutoContinue && copy.WatchExtra.SequenceEqual(cfg.WatchExtra) &&
-                copy.WatchSkip.SequenceEqual(cfg.WatchSkip), "开关和增减名单往返");
-            File.WriteAllText(Path.Combine(root, "settings.ini"), "AutoContinue=?\nWatchExtra=bad," + id + "," + id + "\nWatchSkip=?");
+            Check(copy.AutoContinue && copy.WatchSkip.SequenceEqual(cfg.WatchSkip), "开关和增减名单往返");
+            File.WriteAllText(Path.Combine(root, "settings.ini"), "AutoContinue=?\nWatchExtra=" + id + "\nWatchSkip=bad," + id + "," + id);
             copy = Settings.Load(root);
-            Check(!copy.AutoContinue && copy.WatchExtra.Single() == id && copy.WatchSkip.Count == 0, "坏开关、坏编号和去重");
+            Check(!copy.AutoContinue && copy.WatchSkip.Single() == id, "坏开关、坏编号和去重");
             Database(root);
             Rollout(root);
             Timing();
@@ -50,6 +49,7 @@ namespace CodexAwaySteer
                 "长路径写法的会话文件也能读");
             Check(s.Overload && !s.Failed && s.CanWait && WatchSource.Delay("60001ms") > 60 &&
                 WatchSource.Delay("60s") == 60 && WatchSource.Delay("bad") == 0, "只认当前轮最新重试：delay=368s");
+            Check(read(12).CanWait && !read(12).Overload, "重试之后又有进度，旧的繁忙记录作废");
             Check(read(2).Failed && read(2).Retryable && read(2).Overload && read(4).Retryable, "失败库：负载高字符串和断线对象");
             Check(!read(3).CanWait && !read(9).CanWait && !read(10).CanWait && !read(11).CanWait, "额度、内容拦截、未知失败和登录失效不发");
             bool overloaded;
@@ -195,6 +195,7 @@ namespace CodexAwaySteer
         static void Delivery(string root)
         {
             var cfg = Settings.Load(root);
+            cfg.WatchSkip.Clear();
             var f = new Fake();
             var svc = f.Service(root, cfg);
             var first = svc.Poll(utc).Single();
@@ -203,23 +204,23 @@ namespace CodexAwaySteer
             cfg.WatchSkip.Add(id);
             cfg.AutoContinue = true;
             svc.Configure(cfg);
-            Check(!svc.Poll(utc).Single().Watched && f.Adds == 0, "持续模式单独取消");
+            Check(!svc.Poll(utc).Single().Watched && f.Adds == 0, "单独关掉的不盯");
             cfg.WatchSkip.Clear();
-            cfg.WatchExtra.Clear();
             f.Target.Persistent = false;
             svc.Configure(cfg);
-            Check(!svc.Poll(utc).Single().Watched, "普通对话默认不盯");
-            cfg.WatchExtra.Add(id);
-            svc.Configure(cfg);
             f.Active = true;
-            Check(svc.Poll(utc).Single().Watched && f.Adds == 0, "手动加入；用户正在使用前台 Codex 时不抢");
+            Check(svc.Poll(utc).Single().Watched && f.Adds == 0, "没开持续模式也盯；用户正在使用前台 Codex 时不抢");
             f.Active = false;
             f.User("user");
+            string counted = "";
+            svc.Counted += back => counted += back ? "恢" : "继";
             svc.Poll(utc);
             Check(f.Clicks == 1 && f.Items.Single().id == "user" && f.Deleted.Count == 0, "单独运行只引导自己的末项，用户原有项保留");
             f.Time = 6;
             f.Sample.Progress = f.Sample.Output = 7;
             Check(svc.Poll(utc).Single().State == WatchState.Waiting && f.Adds == 1, "6 秒内出现模型输出，停止重试");
+            Check(counted == "继恢" && LockScreen.Counts(3, 0, 0) == "已送出 3 条" &&
+                LockScreen.Counts(3, 2, 1) == "已送出 3 条 · 继续 2 次 · 恢复 1 次", "托管面板单独数继续和恢复，没发过就不显示");
 
             f = new Fake();
             f.OnRead = () => { if (f.Reads == 2) f.Sample.Progress++; };
@@ -252,6 +253,25 @@ namespace CodexAwaySteer
                 !svc.Reserved(new QueuedThread { Id = id, Entries = f.List(id) }), "三次无效只提醒一次，后续用户队列照常处理");
             f.Sample.Turn = "new";
             Check(svc.Poll(utc).Single().State == WatchState.Waiting, "换轮后继续观察");
+            f = new Fake();
+            svc = f.Service(root, cfg);
+            bool deny = true;
+            f.BeforeClick = () => { if (deny) f.Active = true; };
+            svc.Poll(utc);
+            f.Active = false;
+            var miss = svc.Poll(utc).Single();
+            bool quiet = f.Adds == 1 && f.Clicks == 0 && miss.SentCount == 0 && miss.State == WatchState.Waiting;
+            deny = false;
+            f.Time = 15;
+            svc.Poll(utc);
+            Check(quiet && f.Clicks == 1 && svc.Poll(utc).Single().SentCount == 1, "没送到不算试过，15 秒后再送");
+            var gate = new WatchClock();
+            gate.Observe(Wait(), 0, utc, true);
+            for (int i = 0; i < 3; i++) gate.Missed(0);
+            gate.Observe(Wait(), 179, utc, false);
+            bool slow = !gate.Due;
+            gate.Observe(Wait(), 180, utc, false);
+            Check(slow && gate.Due, "连着三次没送到，隔 3 分钟再试");
             f = new Fake();
             f.Target.Ambiguous = true;
             f.Service(root, cfg).Poll(utc);

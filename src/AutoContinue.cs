@@ -312,7 +312,7 @@ namespace CodexAwaySteer
         }
 
         static readonly string RetrySql = "SELECT " + Field("error_kind") + "," + Field("delay") + "," + Field("retries") +
-            " FROM logs WHERE thread_id=? AND target='codex_core::responses_retry' AND instr(feedback_log_body||' ','turn_id='||?||' ')>0 ORDER BY id DESC LIMIT 1";
+            ",ts FROM logs WHERE thread_id=? AND target='codex_core::responses_retry' AND instr(feedback_log_body||' ','turn_id='||?||' ')>0 ORDER BY id DESC LIMIT 1";
 
         internal static double Delay(string value)
         {
@@ -364,6 +364,10 @@ namespace CodexAwaySteer
                 if (logs.Count != 0)
                 {
                     string kind = (logs[0][0] ?? "").Trim('"');
+                    // 重试之后又有了新进度，说明那次繁忙已经过去，不能拿旧记录把正常思考当成卡住。
+                    long at;
+                    if (long.TryParse(logs[0][3], out at) && at + 1 < (sample.Utc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds)
+                        return sample;
                     if (kind == "usage_limit_exceeded" || kind == "rate_limit_exceeded") sample.Limited = true;
                     else if (kind == "unauthorized" || kind == "content_policy_violation" || kind == "authentication_failed")
                         sample.Ended = true;
@@ -395,6 +399,7 @@ namespace CodexAwaySteer
 
         public void Sent(long now, string reason)
         {
+            misses = 0;
             SentCount++;
             Attempts++;
             lastSent = now;
@@ -402,6 +407,11 @@ namespace CodexAwaySteer
             LastReason = reason;
             State = WatchState.Sent;
         }
+
+        // 没送到不算试过一次：很快再来；连着三次都没送到就慢下来，免得来回切窗口。
+        long retryAt;
+        int misses;
+        public void Missed(long now) { misses++; retryAt = now + (misses % 3 == 0 ? 180 : 15); State = WatchState.Waiting; }
 
         public void UserSteered(long now) { hostedAt = now; hostedWait = true; }
 
@@ -414,7 +424,8 @@ namespace CodexAwaySteer
             if (changed || output != s.Output)
             {
                 RecoveredNow = Attempts > 0 && (changed || s.Output > output);
-                Attempts = 0;
+                Attempts = misses = 0;
+                retryAt = 0;
                 awaiting = false;
                 if (!initial) hostedWait = false;
                 if (changed) { reminded = oldFailure = false; turn = s.Turn; }
@@ -454,7 +465,7 @@ namespace CodexAwaySteer
             if (hostedWait && now - hostedAt < threshold) { State = WatchState.Waiting; return; }
             hostedWait = false;
             bool backoff = Attempts > 0 && now - lastSent < 60 + (Attempts == 1 ? 180 : 360);
-            State = !backoff && (s.Failed || Seconds >= threshold) ? WatchState.Stuck : WatchState.Waiting;
+            State = !backoff && now >= retryAt && (s.Failed || Seconds >= threshold) ? WatchState.Stuck : WatchState.Waiting;
         }
     }
 
@@ -558,20 +569,21 @@ namespace CodexAwaySteer
         sealed class Selection
         {
             public readonly bool Enabled;
-            readonly HashSet<string> extra, skip;
+            readonly HashSet<string> skip;
             public Selection(Settings cfg)
             {
                 Enabled = cfg.AutoContinue;
-                extra = new HashSet<string>(cfg.WatchExtra);
                 skip = new HashSet<string>(cfg.WatchSkip);
             }
-            public bool Includes(WatchTarget t) { return t.Persistent ? !skip.Contains(t.Id) : extra.Contains(t.Id); }
+            // 卡住和开没开持续模式无关：列表里的都盯，除非用户单独关掉。
+            public bool Includes(WatchTarget t) { return !skip.Contains(t.Id); }
         }
 
         internal delegate bool Steer(string name, int count, Func<bool> verify, Func<bool> allowed, CancellationToken token);
         public readonly object Gate = new object();
         public event Action<List<WatchedThread>> Updated;
         public event Action<string> Alert;
+        public event Action<bool> Counted; // false = 送到了一句「继续」，true = 之后恢复了
         readonly string dir;
         readonly IWatchSource source;
         readonly Func<CancellationToken, IContinueQueue> connect;
@@ -712,8 +724,25 @@ namespace CodexAwaySteer
             Func<bool> allowed = () => !token.IsCancellationRequested && hosting == job.Hosted && Wanted(job) && !active();
             Func<bool> verify = () => allowed() && Matches(job.Target, job.Sample) &&
                 job.Unchanged(source.Read(job.Target)) && job.LastMatches(api.List(job.ThreadId)) && allowed();
-            bool ok = verify() && click(job.Target.Name, job.Before.Length + 1, verify, allowed, token);
-            Log.Write(job.Target.Name + "  自动继续：" + job.Sample.Reason + (ok ? "，已引导，等待恢复" : "，未确认引导，核对并撤回余项"));
+            string why = "发送前情况变了";
+            bool ok = verify();
+            if (ok)
+            {
+                CodexUi.Why = null;
+                ok = click(job.Target.Name, job.Before.Length + 1, verify, allowed, token);
+                if (!ok) why = CodexUi.Why ?? why;
+                // 按钮没来得及消失，但自己那条已经不在队列里，就是送到了。
+                if (!ok && CodexUi.Why == CodexUi.NotGone && !api.List(job.ThreadId).Any(job.Own)) ok = true;
+            }
+            if (!ok && hosting != job.Hosted) why = "托管刚好开始或结束";
+            else if (!ok && active()) why = "你正在用 Codex";
+            WatchClock clock;
+            if (clocks.TryGetValue(job.ThreadId, out clock))
+            {
+                if (ok) { clock.Sent(now(), job.Sample.Reason); Count(false); }
+                else clock.Missed(now());
+            }
+            Log.Write(job.Target.Name + "  自动继续：" + job.Sample.Reason + (ok ? "，已引导，等待恢复" : "，这次没送到（" + why + "），已撤回，稍后再试"));
         }
 
         void Send(WatchTarget t, TurnSample s, WatchClock clock, Selection cfg)
@@ -736,7 +765,7 @@ namespace CodexAwaySteer
                 try
                 {
                     job.Enqueue(api);
-                    clock.Sent(now(), s.Reason);
+                    if (s.Failed) { clock.Sent(now(), s.Reason); Count(false); }
                     if (!Wanted(job) || hosting != hosted || cfg != current) return;
                     if (s.Failed)
                     {
@@ -755,6 +784,12 @@ namespace CodexAwaySteer
                     }
                 }
             }
+        }
+
+        void Count(bool recovered)
+        {
+            var h = Counted;
+            if (h != null) h(recovered);
         }
 
         void Notify(string text)
@@ -810,8 +845,9 @@ namespace CodexAwaySteer
                     if (clock.RecoveredNow || clock.TimeoutNow)
                         Log.Write(t.Name + "  自动继续：" + clock.LastReason + (clock.RecoveredNow ? "，已恢复或进入新一轮" :
                             clock.StoppedNow ? "，连续三次未恢复，已停下" : "，60 秒内未恢复"));
+                    if (clock.RecoveredNow) Count(true);
                     if (clock.StoppedNow) Notify(t.Name + " 连续三次没有恢复，已停下自动继续。");
-                    if (clock.Due && !cfg.Enabled && t.Persistent && clock.RemindOnce())
+                    if (clock.Due && !cfg.Enabled && clock.RemindOnce())
                         Notify(t.Name + " 好像卡住了，可以在菜单里打开「卡住自动继续」");
                     if (clock.Due && cfg.Enabled)
                     {

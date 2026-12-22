@@ -212,9 +212,9 @@ namespace CodexAwaySteer
                 if (t.State == WatchState.Stuck || t.State == WatchState.Sent) stuck++;
                 if (t.State == WatchState.GaveUp) gave++;
             }
-            if (gave > 0) { bad = true; return gave + " 个没恢复"; }
-            if (stuck > 0) { bad = !ContOn; return stuck + " 个卡住了"; }
-            return ContOn ? (watched == 0 ? "没有要盯的" : "盯着 " + watched + " 个") : "";
+            if (gave > 0) { bad = true; return gave + " 个未恢复"; }
+            if (stuck > 0) { bad = !ContOn; return stuck + " 个已停住"; }
+            return ContOn ? (watched == 0 ? "没有对话" : "已应用 " + watched + " 个") : "";
         }
 
         void Render()
@@ -256,7 +256,7 @@ namespace CodexAwaySteer
                     y += 56 * s + 8 * s;
 
                     var cr = new RectangleF(x0 - 4 * s, y, x1 - x0 + 10 * s, 40 * s);
-                    kit.SwitchRow(g, kit["cont"], cr, "卡住自动继续", contKnob, body);
+                    kit.SwitchRow(g, kit["cont"], cr, "自动继续", contKnob, body);
                     bool bad;
                     string ct = ContText(out bad);
                     Draw.Text(g, ct, small, bad ? T.Danger : T.Faint, new RectangleF(cr.Right - 52 * s - 110 * s, y, 104 * s, 40 * s), StringAlignment.Far);

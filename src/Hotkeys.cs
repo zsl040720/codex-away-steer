@@ -90,7 +90,7 @@ namespace CodexAwaySteer
             if (!h.IsSingle || (v >= 0x70 && v <= 0x87) || (v >= 0x60 && v <= 0x6f) ||
                 v == (uint)Keys.Pause || v == (uint)Keys.Scroll || v == (uint)Keys.Insert ||
                 v == (uint)Keys.NumLock || v == (uint)Keys.PrintScreen) return null;
-            return "不能单按，请加 Ctrl 或 Alt";
+            return "请加上 Ctrl、Alt、Shift 或 Win";
         }
     }
 }

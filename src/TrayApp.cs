@@ -83,7 +83,7 @@ namespace CodexAwaySteer
         readonly AutoContinue auto;
         Worker worker;
         bool pendingWorker;
-        int sent;
+        int sent, continued, recovered; // 都只算这一次托管里的
         string lastSent;
         DateTime lockedAt;
         LockStyle lockStyle;
@@ -112,7 +112,8 @@ namespace CodexAwaySteer
             pin = new PinGate(opts.DataDir);
             AwayState.Init(opts.DataDir);
             AwayState.Clear(); // 上次异常退出留下的「托管中」，启动时先清掉
-            if (settings.FirstRun)
+            bool first = settings.FirstRun;
+            if (first)
             {
                 settings.Save();
                 if (!opts.Sim && settings.AutoStart) TryAutoStart(true);
@@ -173,10 +174,18 @@ namespace CodexAwaySteer
                     menuWindow.ThreadsChanged();
                     mainWindow.ThreadsChanged();
                 });
+                auto.Counted += back => Ui(() =>
+                {
+                    if (lockScreen == null) return;
+                    // 托管前发的、进来才恢复的不算，免得恢复比继续还多
+                    if (!back) continued++; else if (recovered < continued) recovered++;
+                    lockScreen.SetCount(CountText(), null);
+                    UpdateTray();
+                });
                 auto.Alert += message => Ui(() =>
                 {
                     summaryFile = null;
-                    tray.ShowBalloonTip(6000, "卡住自动继续", message, ToolTipIcon.Info);
+                    tray.ShowBalloonTip(6000, "自动继续", message, ToolTipIcon.Info);
                 });
                 auto.Start();
             }
@@ -188,6 +197,7 @@ namespace CodexAwaySteer
                 tray.ShowBalloonTip(5000, "托管", guard.HotkeyError, ToolTipIcon.Warning);
 
             if (opts.StartLocked.HasValue) Lock(opts.StartLocked.Value);
+            else if (first && !opts.Sim && !HudGuide.Installed()) OpenMain(); // 新用户：直接打开主窗口，里面会说明要配合 Agent HUD
             if (opts.ExitAfterSec > 0)
             {
                 var t = new Timer { Interval = opts.ExitAfterSec * 1000 };
@@ -206,10 +216,8 @@ namespace CodexAwaySteer
         {
             var row = mainWindow.Threads == null ? null : mainWindow.Threads.Find(t => t.Id == id);
             if (row == null) return;
-            settings.WatchExtra.RemoveAll(key => key == id);
             settings.WatchSkip.RemoveAll(key => key == id);
-            if (row.Persistent && !on) settings.WatchSkip.Add(id);
-            if (!row.Persistent && on) settings.WatchExtra.Add(id);
+            if (!on) settings.WatchSkip.Add(id);
             SaveWatch("设置：自动继续 " + (on ? "盯着 " : "不盯 ") + row.Name);
         }
 
@@ -259,11 +267,13 @@ namespace CodexAwaySteer
             }
         }
 
+        string CountText() { return LockScreen.Counts(sent, continued, recovered); }
+
         void UpdateTray()
         {
             bool on = lockScreen != null;
             tray.Icon = on ? iconOn : iconOff;
-            string t = on ? "托管中 · 已送出 " + sent + " 条" : "托管：单击打开快捷菜单，双击打开主窗口";
+            string t = on ? "托管中 · " + CountText() : "托管：单击打开快捷菜单，双击打开主窗口";
             tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
             miStart.Enabled = miGlow.Enabled = miDark.Enabled = miMain.Enabled = !on;
             trayClicks.Enabled = !on;
@@ -463,7 +473,7 @@ namespace CodexAwaySteer
             var recording = mainWindow.Recording;
             if (recording.HasValue) EndRecord();
             mainWindow.Hide();
-            sent = 0; lastSent = null;
+            sent = continued = recovered = 0; lastSent = null;
             lockedAt = DateTime.Now;
             pin.Begin(settings.PinGrace);
             lockScreen = CreateScreen(style);
@@ -507,7 +517,7 @@ namespace CodexAwaySteer
                 if (worker != w) return;
                 sent++;
                 lastSent = name + " " + DateTime.Now.ToString("HH:mm");
-                if (lockScreen != null) lockScreen.SetCount(sent, lastSent);
+                if (lockScreen != null) lockScreen.SetCount(CountText(), lastSent);
                 UpdateTray();
             });
             w.Finished += () => Ui(() => { if (pendingWorker && lockScreen != null) StartWorker(); });
@@ -519,6 +529,8 @@ namespace CodexAwaySteer
         {
             try { if (invoker.IsHandleCreated) invoker.BeginInvoke(a); } catch { }
         }
+
+        string ContinuedText() { return continued == 0 ? "" : "，自动继续 " + continued + " 次，恢复 " + recovered + " 次"; }
 
         public void Unlock(string why)
         {
@@ -544,10 +556,11 @@ namespace CodexAwaySteer
             }
             ls.Leave(() => ls.Dispose());
             var mins = (int)Math.Round((DateTime.Now - lockedAt).TotalMinutes);
-            Log.Write("解锁（" + why + "），这次托管 " + mins + " 分钟，送出 " + sent + " 条");
-            summary = "上次托管 " + lockedAt.ToString("HH:mm") + " 起 " + mins + " 分钟，送出 " + sent + " 条";
+            Log.Write("解锁（" + why + "），这次托管 " + mins + " 分钟，送出 " + sent + " 条" + ContinuedText());
+            summary = "上次托管：" + lockedAt.ToString("M月d日 HH:mm") + "，共 " + mins + " 分钟，送出 " + sent + " 条" + ContinuedText();
             UpdateTray();
             string tip = sent > 0 ? "托管期间送出了 " + sent + " 条消息。" : "托管期间没有要送的消息。";
+            if (continued > 0) tip += "\n自动继续 " + continued + " 次，恢复 " + recovered + " 次。";
             if (waiting.Count > 0) tip += "\n" + WaitingText() + "。";
             var decisions = AwayState.Read(lockedAt);
             summaryFile = null;

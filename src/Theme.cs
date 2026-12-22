@@ -12,6 +12,7 @@ namespace CodexAwaySteer
     {
         public bool Dark;
         public Color Panel, PanelBorder, Text, Sub, Faint, Accent, AccentText, Card, CardHover, CardDown, Track, Knob, Divider, KeyCap, KeyText, Danger, Shadow;
+        public Color Pop, Well, Pill, Good, Warn; // 只有主窗口用：弹出列表、分段槽、选中块、状态点
 
         public static readonly Color Blue = Color.FromArgb(74, 144, 255); // 蓝光、强调色
 
@@ -21,6 +22,33 @@ namespace CodexAwaySteer
         }
 
         public static Theme Light() { return LightTheme(); }
+
+        // 主窗口的一套：次要文字只有一档灰，对底色的对比都在 4.5:1 以上
+        public static Theme Window(bool dark)
+        {
+            var t = dark ? DarkTheme() : LightTheme();
+            t.Good = Color.FromArgb(53, 181, 106);
+            t.Warn = dark ? Color.FromArgb(236, 172, 52) : Color.FromArgb(214, 140, 16);
+            if (dark)
+            {
+                t.Panel = Color.FromArgb(255, 27, 29, 36); t.PanelBorder = Color.FromArgb(34, 255, 255, 255);
+                t.Text = Color.FromArgb(240, 242, 247); t.Sub = t.Faint = Color.FromArgb(165, 172, 186);
+                t.Card = Color.FromArgb(255, 37, 40, 49); t.Divider = Color.FromArgb(22, 255, 255, 255);
+                t.KeyCap = Color.FromArgb(255, 52, 57, 69); t.CardHover = Color.FromArgb(255, 65, 71, 87); t.CardDown = Color.FromArgb(255, 45, 49, 60);
+                t.Track = Color.FromArgb(255, 74, 80, 94); t.Accent = Color.FromArgb(76, 141, 255); t.KeyText = t.Text;
+                t.Pop = Color.FromArgb(248, 46, 50, 62); t.Well = Color.FromArgb(255, 27, 30, 38); t.Pill = Color.FromArgb(255, 75, 82, 99);
+            }
+            else
+            {
+                t.Panel = Color.FromArgb(255, 243, 244, 250); t.PanelBorder = Color.FromArgb(30, 20, 26, 44);
+                t.Text = Color.FromArgb(27, 31, 42); t.Sub = t.Faint = Color.FromArgb(90, 98, 115);
+                t.Card = Color.White; t.Divider = Color.FromArgb(20, 20, 26, 44);
+                t.KeyCap = Color.FromArgb(255, 238, 240, 246); t.CardHover = Color.FromArgb(255, 226, 230, 240); t.CardDown = Color.FromArgb(255, 212, 218, 231);
+                t.Track = Color.FromArgb(255, 195, 200, 211); t.Accent = Color.FromArgb(36, 104, 232); t.KeyText = t.Text;
+                t.Pop = Color.FromArgb(252, 255, 255, 255); t.Well = Color.FromArgb(255, 233, 236, 244); t.Pill = Color.White;
+            }
+            return t;
+        }
 
         static Theme DarkTheme()
         {
@@ -102,6 +130,19 @@ namespace CodexAwaySteer
             return p;
         }
 
+        // 连续曲率的大圆角：弯得比圆弧早、过渡更柔，窗口外框用
+        public static GraphicsPath Smooth(RectangleF r, float rad)
+        {
+            float p = rad * 1.3f, c = rad * 0.348f, L = r.Left, T = r.Top, R = r.Right, B = r.Bottom;
+            var q = new GraphicsPath();
+            q.AddBezier(L, T + p, L, T + c, L + c, T, L + p, T);
+            q.AddBezier(R - p, T, R - c, T, R, T + c, R, T + p);
+            q.AddBezier(R, B - p, R, B - c, R - c, B, R - p, B);
+            q.AddBezier(L + p, B, L + c, B, L, B - c, L, B - p);
+            q.CloseFigure();
+            return q;
+        }
+
         public static void Fill(Graphics g, RectangleF r, float rad, Color c)
         {
             using (var p = Round(r, rad)) using (var b = new SolidBrush(c)) g.FillPath(b, p);
@@ -163,19 +204,21 @@ namespace CodexAwaySteer
     // 逐像素透明的置顶窗口：圆角抗锯齿、带投影，整体透明度可单独改（渐隐不用重画）。
     class LayeredWindow : Form
     {
-        readonly bool clickThrough, noActivate;
+        readonly bool clickThrough, noActivate, app;
         byte alpha = 255;
         bool hasBitmap;
 
-        public LayeredWindow(bool clickThrough, bool noActivate)
+        // app：当普通窗口用，上任务栏、不置顶、能最小化
+        public LayeredWindow(bool clickThrough, bool noActivate, bool app = false)
         {
+            this.app = app;
             this.clickThrough = clickThrough;
             this.noActivate = noActivate;
             FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
+            ShowInTaskbar = app;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
-            TopMost = true;
+            TopMost = !app;
         }
 
         protected override CreateParams CreateParams
@@ -183,7 +226,9 @@ namespace CodexAwaySteer
             get
             {
                 var cp = base.CreateParams;
-                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TOOLWINDOW | Native.WS_EX_TOPMOST;
+                cp.ExStyle |= Native.WS_EX_LAYERED;
+                if (app) cp.Style |= 0x20000 | 0x80000; // WS_MINIMIZEBOX | WS_SYSMENU：点任务栏图标能收起
+                else cp.ExStyle |= Native.WS_EX_TOOLWINDOW | Native.WS_EX_TOPMOST;
                 if (clickThrough) cp.ExStyle |= Native.WS_EX_TRANSPARENT;
                 if (noActivate) cp.ExStyle |= Native.WS_EX_NOACTIVATE;
                 return cp;

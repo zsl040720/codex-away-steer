@@ -208,8 +208,8 @@ namespace CodexAwaySteer
                 "日出日落：自动进入双向切换，手动进入保持原形态");
             var before = delayed.Date.AddSeconds(-1);
             if (before >= set && delayed.Date == rise.Date)
-                Check(AutoStyle.Describe(s, before).StartsWith("明天 " + delayed.ToString("HH:mm")) &&
-                    AutoStyle.Describe(s, delayed.Date).StartsWith("今天 " + delayed.ToString("HH:mm")),
+                Check(AutoStyle.Describe(s, before).StartsWith("明晚 " + delayed.ToString("HH:mm")) &&
+                    AutoStyle.Describe(s, delayed.Date).StartsWith("今晚 " + delayed.ToString("HH:mm")),
                     "推迟跨午夜后菜单显示正确日期");
 
             s.IdleMinutes = 20; s.DarkFrom = 1410; s.DarkTo = 0;
@@ -229,6 +229,7 @@ namespace CodexAwaySteer
                 "非半小时档、数字模式不生效，其他合法项不受影响");
         }
 
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
         static void Pump(int ms)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -254,13 +255,59 @@ namespace CodexAwaySteer
                 main.Open();
                 Pump(100);
                 Check(main.Visible && main.IsHandleCreated && main.BackColor.A == 255, "真实打开主窗口，背景不透明");
-                foreach (string page in new[] { "托管", "自动托管", "自动继续", "快捷键", "记录", "通用" })
+                foreach (string page in MainWindow.Pages)
                 {
                     main.Open(page);
                     main.Refresh();
                     Pump(100);
                     Check(main.Visible && main.IsHandleCreated, "主窗口切页：" + page);
                 }
+                Check(settings.HudTip == !HudGuide.Installed(), "没装 Agent HUD 时，说明只自动弹一次并记下");
+                Check(Sun.Pinyin.Length == Sun.Cities.Length && Picker.Match("he fei", "hf") && Picker.Match("he fei", "hefe") && !Picker.Match("he fei", "bj"), "城市可按拼音或首字母查找");
+                var flow = new Flow();
+                flow.Snap(0, 38);
+                for (int i = 0; i < 30; i++) flow.Step(126, 164, 0, 0, 164, 0.016f);
+                for (int i = 0; i < 200; i++) flow.Step(42, 80, 0, 0, 164, 0.016f);
+                Check(flow.A == 42 && flow.B == 80, "选中块中途改去别处，最后停在新位置");
+                // 真窗口、真鼠标消息：不动用户的鼠标
+                Action<PointF> tap = pt =>
+                {
+                    var lp = new IntPtr((int)pt.Y << 16 | (int)pt.X & 0xffff);
+                    SendMessage(main.Handle, 0x201, new IntPtr(1), lp);
+                    SendMessage(main.Handle, 0x202, IntPtr.Zero, lp);
+                    Pump(420);
+                };
+                Func<string, PointF> mid = key => { var r = main.RectOf(key); return new PointF(r.Left + r.Width / 2, r.Top + r.Height / 2); };
+                int saves = 0;
+                main.SettingsChanged += text => saves++;
+                main.IdleAuto = true;
+                settings.Mode = AutoMode.Sun; settings.City = "北京"; settings.IdleMinutes = 10;
+                main.Open("托管");
+                Pump(500);
+                tap(mid("nav3"));
+                Check(main.PageName == "设置" && main.RectOf("wait").Width == 0, "点侧栏切页，旧页的控件不再能点");
+                tap(mid("nav0"));
+                tap(mid("wait"));
+                Check(main.ListOpen && main.RectOf("nav1").Width == 0, "等待时间点开是列表，下面的控件点不到");
+                tap(mid("pop:2"));
+                Check(!main.ListOpen && settings.IdleMinutes == 20 && saves == 1, "列表里选一项，值改好并收起");
+                tap(mid("rowA"));
+                tap(mid("pop:18"));
+                Check(settings.City == "合肥" && saves == 2, "城市列表直接选到合肥");
+                tap(mid("rowB"));
+                tap(new PointF(main.Width * 0.45f, main.Height * 0.9f));
+                Check(!main.ListOpen && saves == 2, "点列表外面只收起，不改值");
+                tap(mid("seg2"));
+                Check(settings.Mode == AutoMode.Dark && main.RectOf("rowA").Width == 0, "始终暗屏时，城市和时间两行收起");
+                tap(mid("guide"));
+                Check(main.RectOf("hud:close").Width > 0 && main.RectOf("glow").Width == 0, "侧栏能打开 Agent HUD 说明");
+                tap(mid("hud:close"));
+                Check(main.RectOf("hud:close").Width == 0 && main.RectOf("glow").Width > 0, "说明关掉后，下面的控件能点了");
+                tap(mid("close"));
+                Check(!main.Visible && !main.IsDisposed, "点关闭只收起窗口，程序还在");
+                main.Open();
+                Pump(300);
+                Check(main.Visible, "收起后能再打开");
                 main.Hide();
                 Pump(30);
                 Check(!main.Visible, "主窗口隐藏");
