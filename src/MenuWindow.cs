@@ -91,7 +91,7 @@ namespace CodexAwaySteer
                 closedByClickAway = DateTime.MinValue;
                 return;
             }
-            kit.T = Theme.Current();
+            kit.T = Theme.Menu(!Native.AppsLight());
             var cur = icon.HasValue ? new Point(icon.Value.Left + icon.Value.Width / 2, icon.Value.Top + icon.Value.Height / 2) : Cursor.Position;
             var scr = Screen.FromPoint(cur);
             s = ScaleAt(cur);
@@ -143,7 +143,7 @@ namespace CodexAwaySteer
         // 预览：不显示窗口，按指定主题、缩放和悬停状态画一张。
         internal void Preview(bool dark, float scale, string hoverKey, bool down)
         {
-            kit.T = dark ? Theme.Current(true) : Theme.Light();
+            kit.T = Theme.Menu(dark);
             s = scale; shown = 1; target = 1; contKnob = ContOn ? 1 : 0;
             Bounds = new Rectangle(-10000, -10000, (int)(W * s) + Margin * 2, PanelH());
             Render(); // 先画一遍定出命中区
@@ -243,8 +243,8 @@ namespace CodexAwaySteer
                 using (var title = new Font("Microsoft YaHei UI", 15f * s, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (var cardT = new Font("Microsoft YaHei UI", 13.5f * s, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (var body = new Font("Microsoft YaHei UI", 12.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var small = new Font("Microsoft YaHei UI", 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var key = new Font("Segoe UI", 11f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var small = new Font("Microsoft YaHei UI", 12.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var key = new Font("Segoe UI", 12f * s, FontStyle.Regular, GraphicsUnit.Pixel))
                 {
                     float y = card.Top + 16 * s;
                     Draw.Text(g, "托管", title, T.Text, new RectangleF(x0 + 2 * s, y, 120 * s, 22 * s), StringAlignment.Near);

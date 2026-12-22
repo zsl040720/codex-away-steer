@@ -138,7 +138,7 @@ namespace CodexAwaySteer
             float x = card.Left + 22 * s, iw = cw - 44 * s, y = card.Top + 20 * s;
             using (var title = new Font("Microsoft YaHei UI", 15 * s, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var body = new Font("Microsoft YaHei UI", 13 * s, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var small = new Font("Microsoft YaHei UI", 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var small = new Font("Microsoft YaHei UI", 13 * s, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var num = new Font("Segoe UI", 17 * s, FontStyle.Regular, GraphicsUnit.Pixel))
             {
                 string[] titles = { "输入当前密码", goal == Goal.Set ? "设置解锁密码" : "设置新密码", "再次输入" };

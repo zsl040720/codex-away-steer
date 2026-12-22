@@ -263,7 +263,7 @@ namespace CodexAwaySteer
         {
             Style = style;
             this.pin = pin;
-            theme = Theme.Current(style == LockStyle.Dark);
+            theme = Theme.Menu(style == LockStyle.Dark || !Native.AppsLight());
             s = ScaleAt(new Point(screen.Bounds.Left + screen.Bounds.Width / 2, screen.Bounds.Top + screen.Bounds.Height / 2));
             var b = screen.Bounds;
             int w = (int)(380 * s) + Margin * 2;
@@ -297,14 +297,14 @@ namespace CodexAwaySteer
 
         internal void Preview(bool dark, float h, bool press, float hov)
         {
-            theme = dark ? Theme.Current(true) : Theme.Light(); shown = 1; target = 1; hold = h; pressing = press; hoverT = hov;
+            theme = Theme.Menu(dark); shown = 1; target = 1; hold = h; pressing = press; hoverT = hov;
             Render();
         }
 
         // 预览密码面板：敲了几位、小键盘开没开、是不是刚输错
         internal void PreviewPin(bool dark, int typed, bool showPad, bool bad, string hoverKey)
         {
-            theme = dark ? Theme.Current(true) : Theme.Light(); shown = target = 1; pinT = 1;
+            theme = Theme.Menu(dark); shown = target = 1; pinT = 1;
             pad = showPad; padT = pad ? 1 : 0; wrong = bad; shake = bad ? 0.6f : 0;
             for (int i = 0; i < fill.Length; i++) fill[i] = i < typed ? 1 : 0;
             if (hoverKey != null) kit[hoverKey].HoverT = 1;
@@ -392,7 +392,7 @@ namespace CodexAwaySteer
                 float padX = 22 * s;
                 using (var title = new Font("Microsoft YaHei UI", 15f * s, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (var body = new Font("Microsoft YaHei UI", 12.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var small = new Font("Microsoft YaHei UI", 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var small = new Font("Microsoft YaHei UI", 12.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
                 using (var btnF = new Font("Microsoft YaHei UI", 14f * s, FontStyle.Bold, GraphicsUnit.Pixel))
                 {
                     // 第一行：圆点 + 托管中 ………… 已送出 N 条

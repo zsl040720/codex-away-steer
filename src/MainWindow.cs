@@ -55,17 +55,16 @@ namespace CodexAwaySteer
         bool hudInstalled;
         readonly Swaps swaps = new Swaps();
         readonly Flow nav = new Flow(), seg = new Flow();
-        readonly Timer anim = new Timer { Interval = 15 };
+        readonly FramePump anim;
         float s = 1, vis;
         bool leaving, dirty;
         int page;
         float pageT = 1;                // 切页 0..1
-        Bitmap back, bg, before;        // 画布；不变的底（投影、极光、侧栏）；切页前的内容
+        Bitmap back, bg, before, after; // 画布；不变的底（投影、极光、侧栏）；切页时的旧内容和新内容，各画一次，之后只混合
         bool bgDark;
         float idleKnob, autoKnob, contKnob, pinKnob, extraT, recT;
         AutoMode extraMode = AutoMode.Sun; // 「显示方式」下面那两行眼下是哪一种的
         LockStyle lastSlot;
-        DateTime last = DateTime.Now;
         Point? savedPos;
         Keys heldKey;
         List<string> logLines = new List<string>();
@@ -90,7 +89,7 @@ namespace CodexAwaySteer
                 Kick();
             };
             KeyUp += (o, e) => { if (e.KeyCode == heldKey) heldKey = Keys.None; };
-            anim.Tick += (o, e) => Step();
+            anim = new FramePump(this, Step);
             MouseMove += (o, e) => { kit.Mouse(e.Location, false, false); Wake(); };
             MouseLeave += (o, e) => { kit.Leave(); Wake(); };
             MouseDown += (o, e) => { if (e.Button == MouseButtons.Left) Press(e.Location); };
@@ -137,6 +136,9 @@ namespace CodexAwaySteer
                 return;
             }
             kit.Mouse(p, true, false);
+            // 切页和分段选项按下就换，不等松手
+            var at = kit.At(p);
+            if (at != null && at.Down && (at.Key.StartsWith("nav") || at.Key.StartsWith("seg"))) { at.Down = false; Fire(at.Key); }
             Kick();
         }
 
@@ -218,7 +220,7 @@ namespace CodexAwaySteer
             }
         }
 
-        void Wake() { if (!anim.Enabled) { last = DateTime.Now; anim.Start(); } }
+        void Wake() { if (IsHandleCreated) anim.Start(); }
         void Kick() { dirty = true; Wake(); }
 
         void StopRecording()
@@ -233,7 +235,7 @@ namespace CodexAwaySteer
             StopRecording();
             picker.CloseNow();
             // 留一张眼下的内容，和新的一页交叉淡化；连点时从看到的画面接着变
-            if (before != null) { before.Dispose(); before = null; }
+            DropFade();
             if (back != null) before = back.Clone(ContentRect(), back.PixelFormat);
             page = i;
             pageT = 0;
@@ -245,6 +247,7 @@ namespace CodexAwaySteer
 
         void Fire(string key)
         {
+            if (after != null) { after.Dispose(); after = null; } // 淡化途中点了东西，新内容要重画
             if (sheet.Click(key) || picker.Click(key) || guide.Click(key)) { Kick(); return; }
             if (key.StartsWith("nav")) { GoPage(key[3] - '0'); return; }
             if (key.StartsWith("seg"))
@@ -364,11 +367,11 @@ namespace CodexAwaySteer
         internal void PreviewFire(string key) { Fire(key); picker.ShowNow(); }
         internal void PreviewGuide(bool open, bool installed) { hudInstalled = installed; if (open) guide.ShowNow(); else guide.CloseNow(); }
 
-        void Step()
+        internal List<float> Gaps; // 测试用：记下每帧间隔
+
+        void Step(float dt)
         {
-            var now = DateTime.Now;
-            float dt = (float)Math.Min(0.05, (now - last).TotalSeconds);
-            last = now;
+            if (Gaps != null) Gaps.Add(dt * 1000);
             bool moving = Advance(dt);
             if (leaving && vis <= 0) { anim.Stop(); Hide(); return; }
             if (moving || dirty) { dirty = false; Render(); }
@@ -381,8 +384,8 @@ namespace CodexAwaySteer
             bool moving = kit.Step(dt) | swaps.Step(dt) | picker.Step(dt) | sheet.Step(dt) | guide.Step(dt);
             Action<float, float, float, Action<float>> to = (v, t, sec, set) => { float nv = Kit.Toward(v, t, dt / sec); if (nv != v) { moving = true; set(nv); } };
             to(vis, leaving ? 0 : 1, leaving ? 0.12f : 0.18f, v => vis = v);
-            to(pageT, 1, 0.22f, v => pageT = v);
-            if (pageT >= 1 && before != null) { before.Dispose(); before = null; }
+            to(pageT, 1, 0.2f, v => pageT = v);
+            if (pageT >= 1) DropFade();
             to(idleKnob, IdleAuto ? 1 : 0, 0.2f, v => idleKnob = v);
             to(autoKnob, AutoStart ? 1 : 0, 0.2f, v => autoKnob = v);
             to(contKnob, ContOn ? 1 : 0, 0.2f, v => contKnob = v);
@@ -404,6 +407,12 @@ namespace CodexAwaySteer
             }
             moving |= Glide(ref logScroll, ref logTo, logMax, dt) | Glide(ref watchScroll, ref watchTo, watchMax, dt);
             return moving || Recording != null; // 录制中键帽边框在呼吸
+        }
+
+        void DropFade()
+        {
+            if (before != null) { before.Dispose(); before = null; }
+            if (after != null) { after.Dispose(); after = null; }
         }
 
         // 指着旁边哪一项，选中块就往哪边探出一点
@@ -535,7 +544,7 @@ namespace CodexAwaySteer
             using (var g = Graphics.FromImage(bg))
             using (var shape = Draw.Smooth(r, 24 * s))
             using (var title = F(17, true))
-            using (var tag = F(11))
+            using (var tag = F(12))
             {
                 Quality(g);
                 Draw.Shadow(g, r, 26 * s, 20 * s, T.Dark ? 0.55f : 0.26f, 5 * s);
@@ -549,7 +558,7 @@ namespace CodexAwaySteer
                 var k = new Kit { T = T, S = s };
                 k.ModeIcon(g, new RectangleF(sd.Left + 18 * s, sd.Top + 19 * s, 27 * s, 21 * s), false);
                 Draw.Text(g, "托管", title, T.Text, new RectangleF(sd.Left + 55 * s, sd.Top + 17 * s, 100 * s, 25 * s), StringAlignment.Near);
-                Draw.Text(g, "离开时，让 Codex 继续工作", tag, T.Sub, new RectangleF(sd.Left + 18 * s, sd.Top + 46 * s, 156 * s, 18 * s), StringAlignment.Near);
+                Draw.Text(g, "离开时，Codex 继续工作", tag, T.Sub, new RectangleF(sd.Left + 18 * s, sd.Top + 46 * s, 156 * s, 18 * s), StringAlignment.Near);
                 Draw.Text(g, "版本 " + Version, tag, T.Sub, new RectangleF(sd.Left + 18 * s, sd.Bottom - 34 * s, 140 * s, 18 * s), StringAlignment.Near);
             }
         }
@@ -558,7 +567,7 @@ namespace CodexAwaySteer
         {
             var T = kit.T;
             kit.S = s; kit.Rise = 0; kit.DimK = 1;
-            kit.BeginFrame();
+            if (pageT >= 1 || after == null) kit.BeginFrame(); // 淡化途中不重画内容，控件位置沿用
             EnsureBack(w, h);
             g.CompositingMode = CompositingMode.SourceCopy;
             g.DrawImageUnscaled(bg, 0, 0);
@@ -572,13 +581,15 @@ namespace CodexAwaySteer
             if (pageT >= 1) PaintPage(g, c);
             else
             {
-                float k = Draw.Ease((pageT - 0.2f) / 0.8f); // 旧的先淡掉大半，新的再出来，字不叠在一起
-                if (before != null) Faded(g, before, c, 1 - Math.Min(1, pageT * 2.6f), 0);
-                using (var layer = new Bitmap(c.Width, c.Height, PixelFormat.Format32bppPArgb))
+                // 前一半旧页退完，后一半新页再进：两页的字不叠在一起，每帧也只混合一张图
+                float k = Draw.Ease(pageT * 2 - 1);
+                if (pageT < 0.5f && before != null) Faded(g, before, c, 1 - pageT * 2, 0);
+                if (after == null)
                 {
-                    using (var lg = Graphics.FromImage(layer)) { Quality(lg); lg.TranslateTransform(-c.Left, -c.Top); PaintPage(lg, c); }
-                    Faded(g, layer, c, k, (1 - k) * 6 * s);
+                    after = new Bitmap(c.Width, c.Height, PixelFormat.Format32bppPArgb);
+                    using (var lg = Graphics.FromImage(after)) { Quality(lg); lg.TranslateTransform(-c.Left, -c.Top); PaintPage(lg, c); }
                 }
+                if (k > 0) Faded(g, after, c, k, (1 - k) * 6 * s);
             }
             for (int i = 0; i < 2; i++)
             {
@@ -603,6 +614,15 @@ namespace CodexAwaySteer
             }
         }
 
+        // 液态选中块，侧栏和分段选项共用。暗色：很淡的玻璃加一圈带蓝的亮边；亮色：干净的白色凸起
+        void Chosen(Graphics g, RectangleF r, float rad)
+        {
+            var T = kit.T;
+            if (!T.Dark) Draw.Shadow(g, r, rad, 5 * s, 0.17f * kit.DimK, 1.5f * s);
+            Glass(g, r, rad, kit.Dm(T.Dark ? Color.FromArgb(34, 150, 185, 255) : Color.White),
+                kit.Dm(T.Dark ? Color.FromArgb(62, 140, 178, 255) : Color.FromArgb(24, 20, 26, 44)), kit.Dm(T.Dark ? Color.FromArgb(120, 190, 212, 255) : Color.White));
+        }
+
         void PaintNav(Graphics g)
         {
             var T = kit.T;
@@ -611,9 +631,7 @@ namespace CodexAwaySteer
             float th = nav.Thick;
             var pill = new RectangleF(x + w * (1 - th) / 2, y + nav.A * s, w * th, (nav.B - nav.A) * s);
             float rad = Math.Min(19 * s, pill.Height / 2);
-            if (!T.Dark) Draw.Shadow(g, pill, rad, 6 * s, 0.16f, 2 * s);
-            Glass(g, pill, rad, T.Dark ? Color.FromArgb(38, 255, 255, 255) : Color.White,
-                T.Dark ? Color.FromArgb(30, 255, 255, 255) : Color.FromArgb(18, 20, 26, 44), T.Dark ? Color.FromArgb(84, 255, 255, 255) : Color.White);
+            Chosen(g, pill, rad);
             using (var f = F(13.5f))
             using (var fb = F(13.5f, true))
                 for (int i = 0; i < Pages.Length; i++)
@@ -622,7 +640,7 @@ namespace CodexAwaySteer
                     var r = new RectangleF(x, y + i * NavStep * s, w, NavH * s);
                     kit.Place(it, r);
                     float mid = (nav.A + nav.B) / 2, on = Math.Max(0, 1 - Math.Abs(mid - (i * NavStep + NavH / 2)) / (NavStep * 0.6f));
-                    Color tc = Draw.Mix(Draw.Mix(T.Sub, T.Text, it.HoverT * 0.8f), T.Text, on);
+                    Color tc = Draw.Mix(Draw.Mix(T.Sub, T.Text, 0.45f + it.HoverT * 0.45f), T.Text, on);
                     Icons.Paint(g, NavIcons[i], new RectangleF(r.Left + 13 * s, r.Top + (r.Height - 17 * s) / 2, 17 * s, 17 * s), Draw.Mix(tc, T.Accent, on), 1.6f);
                     Draw.Text(g, Pages[i], i == page ? fb : f, tc, new RectangleF(r.Left + 41 * s, r.Top, r.Width - 45 * s, r.Height), StringAlignment.Near);
                 }
@@ -639,8 +657,8 @@ namespace CodexAwaySteer
             Color fill = T.Dark ? Color.FromArgb(18, 255, 255, 255) : Color.FromArgb(150, 255, 255, 255);
             fill = Draw.Mix(Draw.Mix(fill, T.Dark ? Color.FromArgb(38, 255, 255, 255) : Color.White, it.HoverT), T.Dark ? Color.FromArgb(10, 255, 255, 255) : Color.FromArgb(255, 226, 230, 240), it.DownT);
             Glass(g, r, 12 * s, fill, T.Dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(18, 20, 26, 44), T.Dark ? Color.FromArgb(56, 255, 255, 255) : Color.White);
-            using (var f = F(12, true))
-            using (var small = F(11))
+            using (var f = F(13, true))
+            using (var small = F(12))
             {
                 Draw.Text(g, "配合 Agent HUD 使用", f, T.Text, new RectangleF(r.Left + 11 * s, r.Top + 9 * s, r.Width - 24 * s, 18 * s), StringAlignment.Near);
                 Dot(g, r.Left + 11 * s, r.Top + 37 * s, hudInstalled ? T.Good : T.Warn);
@@ -657,7 +675,7 @@ namespace CodexAwaySteer
             using (var h1 = F(20, true))
             using (var body = F(13))
             using (var bold = F(14, true))
-            using (var small = F(12))
+            using (var small = F(13))
             {
                 Draw.Text(g, Pages[page], h1, T.Text, new RectangleF(x0, y, 300 * s, 28 * s), StringAlignment.Near);
                 Draw.Text(g, Subs[page], small, T.Sub, new RectangleF(x0, y + 31 * s, x1 - x0, 18 * s), StringAlignment.Near);
@@ -880,16 +898,15 @@ namespace CodexAwaySteer
             Draw.Fill(g, tr, 15 * s, kit.Dm(T.Well));
             float th = 24 * s * seg.Thick;
             var pill = new RectangleF(tr.Left + 3 * s + seg.A * s, tr.Top + (tr.Height - th) / 2, (seg.B - seg.A) * s, th);
-            Draw.Shadow(g, pill, th / 2, 3 * s, (T.Dark ? 0.35f : 0.18f) * kit.DimK, 1 * s);
-            Draw.Fill(g, pill, th / 2, kit.Dm(T.Pill));
-            using (var fb = F(12, true))
+            Chosen(g, pill, th / 2);
+            using (var fb = F(13, true))
                 for (int i = 0; i < SegNames.Length; i++)
                 {
                     var it = kit["seg" + i];
                     var r = new RectangleF(tr.Left + 3 * s + i * SegW * s, tr.Top, SegW * s, tr.Height);
                     kit.Place(it, r, en);
                     float on = Math.Max(0, 1 - Math.Abs((seg.A + seg.B) / 2 - (i + 0.5f) * SegW) / (SegW * 0.6f));
-                    Draw.Text(g, SegNames[i], (int)Cfg.Mode == i ? fb : f, kit.Dm(Draw.Mix(T.Sub, T.Text, Math.Max(on, it.HoverT * 0.8f))), r, StringAlignment.Center);
+                    Draw.Text(g, SegNames[i], (int)Cfg.Mode == i ? fb : f, kit.Dm(Draw.Mix(T.Sub, T.Text, Math.Max(on, 0.3f + it.HoverT * 0.6f))), r, StringAlignment.Center);
                 }
         }
 
@@ -1066,7 +1083,7 @@ namespace CodexAwaySteer
                 anim.Dispose();
                 if (back != null) back.Dispose();
                 if (bg != null) bg.Dispose();
-                if (before != null) before.Dispose();
+                DropFade();
             }
             base.Dispose(disposing);
         }

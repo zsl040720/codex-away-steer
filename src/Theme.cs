@@ -23,6 +23,14 @@ namespace CodexAwaySteer
 
         public static Theme Light() { return LightTheme(); }
 
+        // 小菜单：说明字也用主窗口那档更清楚的灰
+        public static Theme Menu(bool dark)
+        {
+            var t = dark ? DarkTheme() : LightTheme();
+            t.Sub = t.Faint = Window(dark).Sub;
+            return t;
+        }
+
         // 主窗口的一套：次要文字只有一档灰，对底色的对比都在 4.5:1 以上
         public static Theme Window(bool dark)
         {
@@ -32,7 +40,7 @@ namespace CodexAwaySteer
             if (dark)
             {
                 t.Panel = Color.FromArgb(255, 27, 29, 36); t.PanelBorder = Color.FromArgb(34, 255, 255, 255);
-                t.Text = Color.FromArgb(240, 242, 247); t.Sub = t.Faint = Color.FromArgb(165, 172, 186);
+                t.Text = Color.FromArgb(240, 242, 247); t.Sub = t.Faint = Color.FromArgb(196, 202, 214);
                 t.Card = Color.FromArgb(255, 37, 40, 49); t.Divider = Color.FromArgb(22, 255, 255, 255);
                 t.KeyCap = Color.FromArgb(255, 52, 57, 69); t.CardHover = Color.FromArgb(255, 65, 71, 87); t.CardDown = Color.FromArgb(255, 45, 49, 60);
                 t.Track = Color.FromArgb(255, 74, 80, 94); t.Accent = Color.FromArgb(76, 141, 255); t.KeyText = t.Text;
@@ -41,7 +49,7 @@ namespace CodexAwaySteer
             else
             {
                 t.Panel = Color.FromArgb(255, 243, 244, 250); t.PanelBorder = Color.FromArgb(30, 20, 26, 44);
-                t.Text = Color.FromArgb(27, 31, 42); t.Sub = t.Faint = Color.FromArgb(90, 98, 115);
+                t.Text = Color.FromArgb(27, 31, 42); t.Sub = t.Faint = Color.FromArgb(86, 93, 107);
                 t.Card = Color.White; t.Divider = Color.FromArgb(20, 20, 26, 44);
                 t.KeyCap = Color.FromArgb(255, 238, 240, 246); t.CardHover = Color.FromArgb(255, 226, 230, 240); t.CardDown = Color.FromArgb(255, 212, 218, 231);
                 t.Track = Color.FromArgb(255, 195, 200, 211); t.Accent = Color.FromArgb(36, 104, 232); t.KeyText = t.Text;
@@ -181,7 +189,18 @@ namespace CodexAwaySteer
                 // 字身中心约在基线上方 0.36em，按这个对到框中线。
                 float baseline = box.Top + box.Height / 2 + f.Size * 0.36f;
                 float top = baseline - ascent;
-                g.DrawString(s, f, b, new RectangleF(box.Left, top, box.Width, lineH + 2), fmt);
+                float left = box.Left;
+                if (h != StringAlignment.Near)
+                {
+                    // 自己算起点再靠左画，才能落在整像素上；放不下时仍交给省略号处理
+                    float w = Measure(g, s, f);
+                    if (w <= box.Width) { left += h == StringAlignment.Center ? (box.Width - w) / 2 : box.Width - w; fmt.Alignment = StringAlignment.Near; }
+                }
+                // 画图形用的半像素偏移会把每一横笔摊成两行灰，字就糊了：写字时关掉，并对齐整像素
+                var old = g.PixelOffsetMode;
+                g.PixelOffsetMode = PixelOffsetMode.None;
+                g.DrawString(s, f, b, new RectangleF((float)Math.Round(left), (float)Math.Round(top), box.Right - left + 1, lineH + 2), fmt);
+                g.PixelOffsetMode = old;
             }
         }
 

@@ -67,7 +67,7 @@ namespace CodexAwaySteer
             var T = kit.T;
             float s = kit.S, e = Draw.Ease(shown);
             using (var b = new SolidBrush(Color.FromArgb((int)((T.Dark ? 130 : 80) * e), 0, 0, 0))) g.FillPath(b, shape);
-            float cw = 460 * s, ch = 300 * s;
+            float cw = 490 * s, ch = 300 * s;
             var card = new RectangleF(win.Left + (win.Width - cw) / 2, win.Top + (win.Height - ch) / 2 + (1 - e) * 10 * s, cw, ch);
             kit.DimK = e;
             Draw.Shadow(g, card, 18 * s, 20 * s, 0.35f * e, 6 * s);
@@ -76,7 +76,7 @@ namespace CodexAwaySteer
             float x = card.Left + 24 * s, w = cw - 48 * s, y = card.Top + 22 * s;
             using (var title = new Font("Microsoft YaHei UI", 16 * s, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var body = new Font("Microsoft YaHei UI", 13 * s, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var small = new Font("Microsoft YaHei UI", 12 * s, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var small = new Font("Microsoft YaHei UI", 13 * s, FontStyle.Regular, GraphicsUnit.Pixel))
             {
                 Draw.Text(g, "配合 Agent HUD 使用", title, kit.Dm(T.Text), new RectangleF(x, y, w, 24 * s), StringAlignment.Near);
                 y += 29 * s;

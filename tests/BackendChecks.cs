@@ -230,6 +230,7 @@ namespace CodexAwaySteer
         }
 
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool WaitMessage();
         static void Pump(int ms)
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -303,6 +304,25 @@ namespace CodexAwaySteer
                 Check(main.RectOf("hud:close").Width > 0 && main.RectOf("glow").Width == 0, "侧栏能打开 Agent HUD 说明");
                 tap(mid("hud:close"));
                 Check(main.RectOf("hud:close").Width == 0 && main.RectOf("glow").Width > 0, "说明关掉后，下面的控件能点了");
+                // 连着切页时的帧间隔：跟着屏幕刷新走，不能还停在约 16 毫秒一跳
+                main.Gaps = new List<float>();
+                int turn = 0;
+                using (var flip = new System.Windows.Forms.Timer { Interval = 330 })
+                {
+                    flip.Tick += (o, e) =>
+                    {
+                        if (turn == 8) { turn++; flip.Stop(); return; }
+                        var pt = mid("nav" + new[] { 1, 3, 2, 0 }[turn++ % 4]);
+                        var lp = new IntPtr((int)pt.Y << 16 | (int)pt.X & 0xffff);
+                        SendMessage(main.Handle, 0x201, new IntPtr(1), lp);
+                        SendMessage(main.Handle, 0x202, IntPtr.Zero, lp);
+                    };
+                    flip.Start();
+                    while (turn <= 8) { WaitMessage(); Application.DoEvents(); } // 不能用 ExitThread 收尾，那会把主窗口一起关掉
+                }
+                var gaps = main.Gaps; main.Gaps = null; gaps.Sort();
+                Console.WriteLine("切页帧间隔（毫秒）：" + gaps.Count + " 帧，中位 " + gaps[gaps.Count / 2].ToString("0.0") + "，95% " + gaps[gaps.Count * 95 / 100].ToString("0.0") + "，最长 " + gaps[gaps.Count - 1].ToString("0.0"));
+                Check(gaps[gaps.Count * 95 / 100] <= 18, "切页动画 95% 的帧间隔不超过 18 毫秒");
                 tap(mid("close"));
                 Check(!main.Visible && !main.IsDisposed, "点关闭只收起窗口，程序还在");
                 main.Open();
