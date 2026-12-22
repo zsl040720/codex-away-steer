@@ -244,27 +244,90 @@ namespace CodexAwaySteer
         float target;            // 显隐目标
         const int Margin = 28;   // 留给投影
         RectangleF button;
+        // 解锁密码：设了以后，过了刚进托管的余地，按住解锁换成输密码
+        public event Action<int> PinKey;
+        readonly PinGate pin;
+        readonly Kit kit = new Kit();
+        readonly float[] fill = new float[PinGate.MaxLen];
+        readonly float cardTop, lift;  // 卡片在窗口里的位置；展开小键盘时往上让多少，免得出屏幕
+        float shake, pinT, padT;       // 输错抖动、换成密码、小键盘展开
+        bool pad, wrong;               // 小键盘开着没有（默认收起，用键盘敲）
+        int slots;
+        const int BaseH = 178, PadH = 212;
+
+        // 正按着解锁时到点也让它按完；已经开始敲数字就先换过去
+        bool PinMode { get { return pin.Enabled && (pin.Entry.Length > 0 || (pin.Required && !pressing && !done)); } }
         DateTime lastTick = DateTime.Now;
 
-        public UnlockPanel(Screen screen, LockStyle style) : base(false, true)
+        public UnlockPanel(Screen screen, LockStyle style, PinGate pin) : base(false, true)
         {
             Style = style;
+            this.pin = pin;
             theme = Theme.Current(style == LockStyle.Dark);
             s = ScaleAt(new Point(screen.Bounds.Left + screen.Bounds.Width / 2, screen.Bounds.Top + screen.Bounds.Height / 2));
-            int w = (int)(380 * s) + Margin * 2, h = (int)(178 * s) + Margin * 2;
             var b = screen.Bounds;
-            Bounds = new Rectangle(b.Left + (b.Width - w) / 2, b.Top + (int)(b.Height * 0.62f) - h / 2, w, h);
+            int w = (int)(380 * s) + Margin * 2;
+            float top = b.Height * 0.62f - BaseH * s / 2, padH = pin.Enabled ? PadH * s : 0;
+            lift = Math.Max(0, top + BaseH * s + padH + 20 * s - b.Height);
+            cardTop = Margin + lift;
+            int h = (int)(BaseH * s + padH + lift) + Margin * 2;
+            Bounds = new Rectangle(b.Left + (b.Width - w) / 2, b.Top + (int)(top - lift) - Margin, w, h);
+            slots = Math.Max(PinGate.MinLen, pin.Len);
+            pinT = PinMode ? 1 : 0;
+            kit.S = s;
+            kit.Click += k =>
+            {
+                if (k == "pad") { pad = !pad; Kick(); return; }
+                int? n = PinUi.KeyOf(k, "n");
+                var pk = PinKey;
+                if (n != null && pk != null) pk(n.Value);
+            };
             anim.Tick += (o, e) => Step();
-            MouseMove += (o, e) => { bool hv = button.Contains(e.Location); if (hv != hover) { hover = hv; Kick(); } };
-            MouseLeave += (o, e) => { hover = false; pressing = false; Kick(); };
-            MouseDown += (o, e) => { if (e.Button == MouseButtons.Left && button.Contains(e.Location) && !done) { pressing = true; Capture = true; Kick(); } };
-            MouseUp += (o, e) => { pressing = false; Capture = false; Kick(); };
+            MouseMove += (o, e) => { hover = button.Contains(e.Location); kit.Mouse(e.Location, false, false); Kick(); };
+            MouseLeave += (o, e) => { hover = false; pressing = false; kit.Leave(); Kick(); };
+            MouseDown += (o, e) =>
+            {
+                if (e.Button != MouseButtons.Left || done) return;
+                kit.Mouse(e.Location, true, false);
+                if (button.Contains(e.Location) && !PinMode) { pressing = true; Capture = true; }
+                Kick();
+            };
+            MouseUp += (o, e) => { pressing = false; Capture = false; if (e.Button == MouseButtons.Left) kit.Mouse(e.Location, false, true); Kick(); };
         }
 
         internal void Preview(bool dark, float h, bool press, float hov)
         {
             theme = dark ? Theme.Current(true) : Theme.Light(); shown = 1; target = 1; hold = h; pressing = press; hoverT = hov;
             Render();
+        }
+
+        // 预览密码面板：敲了几位、小键盘开没开、是不是刚输错
+        internal void PreviewPin(bool dark, int typed, bool showPad, bool bad, string hoverKey)
+        {
+            theme = dark ? Theme.Current(true) : Theme.Light(); shown = target = 1; pinT = 1;
+            pad = showPad; padT = pad ? 1 : 0; wrong = bad; shake = bad ? 0.6f : 0;
+            for (int i = 0; i < fill.Length; i++) fill[i] = i < typed ? 1 : 0;
+            if (hoverKey != null) kit[hoverKey].HoverT = 1;
+            Render();
+        }
+
+        public bool PadOpen { get { return pad; } set { pad = value; padT = value ? 1 : 0; } }
+
+        public void PinPressed(PinResult r)
+        {
+            if (r == PinResult.Ok) done = true;
+            if (r == PinResult.Wrong) shake = 1;
+            wrong = r == PinResult.Wrong && pin.WaitSeconds == 0;
+            Kick();
+        }
+
+        // 倒计时在走或该换成密码了：面板亮着才重画
+        int lastSecond = -1;
+        public void Tick()
+        {
+            if (!pin.Enabled || !Visible01) return;
+            int sec = pin.FreeSeconds * 1000 + pin.WaitSeconds;
+            if (sec != lastSecond) { lastSecond = sec; Kick(); }
         }
 
         public bool Visible01 { get { return shown > 0.01f; } }
@@ -286,6 +349,10 @@ namespace CodexAwaySteer
             else if (shown > target) { shown = Math.Max(target, shown - ds); moving = true; }
             float ht = hover || pressing ? 1 : 0;
             if (Math.Abs(hoverT - ht) > 0.001f) { hoverT += Math.Sign(ht - hoverT) * Math.Min(Math.Abs(ht - hoverT), dt / 0.12f); moving = true; }
+            float pm = Kit.Toward(pinT, PinMode || (done && pinT > 0.5f) ? 1 : 0, dt / 0.2f), pd = Kit.Toward(padT, pad && pinT > 0 ? 1 : 0, dt / 0.2f);
+            if (pm != pinT || pd != padT) { pinT = pm; padT = pd; moving = true; }
+            moving |= kit.Step(dt);
+            moving |= PinUi.Step(fill, done ? slots : pin.Entry.Length, ref shake, dt);
             if (pressing && !done)
             {
                 hold = Math.Min(1, hold + dt / 1.0f);
@@ -314,20 +381,22 @@ namespace CodexAwaySteer
                 float e = Draw.Ease(shown);
                 // 进场：从下方 10 像素升上来
                 g.TranslateTransform(0, (1 - e) * 10 * s);
-                var card = new RectangleF(Margin, Margin, w - Margin * 2, h - Margin * 2);
+                kit.T = theme; kit.Rise = (1 - e) * 10 * s; kit.BeginFrame();
+                float pe = Draw.Ease(padT), me = Draw.Ease(pinT);
+                var card = new RectangleF(Margin, cardTop - lift * pe, w - Margin * 2, (BaseH + PadH * pe) * s);
                 float rad = 18 * s;
                 Draw.Shadow(g, card, rad, 22 * s, theme.Dark ? 0.55f : 0.22f, 6 * s);
                 Draw.Fill(g, card, rad, theme.Panel);
                 Draw.Stroke(g, RectangleF.Inflate(card, -0.5f, -0.5f), rad, theme.PanelBorder, 1);
 
-                float pad = 22 * s;
+                float padX = 22 * s;
                 using (var title = new Font("Microsoft YaHei UI", 15f * s, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (var body = new Font("Microsoft YaHei UI", 12.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
                 using (var small = new Font("Microsoft YaHei UI", 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel))
                 using (var btnF = new Font("Microsoft YaHei UI", 14f * s, FontStyle.Bold, GraphicsUnit.Pixel))
                 {
                     // 第一行：圆点 + 托管中 ………… 已送出 N 条
-                    var row1 = new RectangleF(card.Left + pad, card.Top + 18 * s, card.Width - pad * 2, 24 * s);
+                    var row1 = new RectangleF(card.Left + padX, card.Top + 18 * s, card.Width - padX * 2, 24 * s);
                     float dot = 8 * s;
                     Draw.Fill(g, new RectangleF(row1.Left, row1.Top + (row1.Height - dot) / 2, dot, dot), dot / 2, theme.Accent);
                     string mode = Style == LockStyle.Dark ? "暗屏托管中" : "蓝光托管中";
@@ -343,12 +412,17 @@ namespace CodexAwaySteer
                     Draw.Text(g, line2, small, c2, row2, StringAlignment.Near);
 
                     // 按住解锁
-                    button = new RectangleF(card.Left + pad, row2.Bottom + 16 * s, card.Width - pad * 2, 46 * s);
+                    button = new RectangleF(card.Left + padX, row2.Bottom + 16 * s, card.Width - padX * 2, 46 * s);
                     var bAbs = button; bAbs.Offset(0, (1 - e) * 10 * s); button = bAbs; // 命中区跟着位移
                     var b = new RectangleF(button.Left, button.Top - (1 - e) * 10 * s, button.Width, button.Height);
                     float br = b.Height / 2;
+                    var row4 = new RectangleF(card.Left + padX, b.Bottom + 10 * s, card.Width - padX * 2, 18 * s);
+                    if (me > 0) RenderPin(g, card, b, row4, me, pe, small);
+                    if (me >= 1) button = RectangleF.Empty;
+                    else {
+                    // 换成密码时，按钮原地淡出
                     Color baseC = Draw.Mix(theme.Card, pressing ? theme.CardDown : theme.CardHover, hoverT);
-                    Draw.Fill(g, b, br, baseC);
+                    if (me <= 0) Draw.Fill(g, b, br, baseC);
                     if (hold > 0)
                     {
                         // 进度：从左往右长满，形状始终是胶囊（裁在按钮里）
@@ -366,14 +440,38 @@ namespace CodexAwaySteer
                     }
                     string label = done ? "已解锁" : (pressing || hold > 0.02f ? "继续按住…" : "按住解锁");
                     Color lc = Draw.Mix(theme.Text, theme.AccentText, Math.Min(1, hold * 2.2f));
-                    Draw.Text(g, label, btnF, lc, b, StringAlignment.Center);
-
-                    var row4 = new RectangleF(card.Left + pad, b.Bottom + 10 * s, card.Width - pad * 2, 18 * s);
-                    if (!string.IsNullOrEmpty(KeyHint)) Draw.Text(g, KeyHint, small, theme.Faint, row4, StringAlignment.Center);
+                    Draw.Text(g, label, btnF, Draw.Alpha(lc, 1 - me), b, StringAlignment.Center);
+                    int free = pin.FreeSeconds;
+                    string h4 = free > 0 ? free + " 秒内不用密码，之后要输密码才能解锁" : KeyHint;
+                    if (!string.IsNullOrEmpty(h4)) Draw.Text(g, h4, small, Draw.Alpha(theme.Faint, 1 - me), row4, StringAlignment.Center);
+                    }
                 }
                 // 暗屏时整块面板只亮到七成，半夜不晃眼
                 Push(bmp, (byte)(255 * e * (Style == LockStyle.Dark ? 0.72f : 1f)));
             }
+        }
+
+        void RenderPin(Graphics g, RectangleF card, RectangleF b, RectangleF row4, float me, float pe, Font small)
+        {
+            int wait = pin.WaitSeconds;
+            kit.DimK = 1;
+            Draw.Fill(g, b, b.Height / 2, theme.Card);
+            kit.DimK = me;
+            PinUi.Dots(g, kit, b, slots, fill, shake);
+            PinUi.Toggle(g, kit, "pad", new RectangleF(b.Right - 41 * s, b.Top + 5 * s, 36 * s, 36 * s), pe);
+            string hint = done ? "已解锁" : wait > 0 ? "连错 5 次，等 " + wait + " 秒再试" :
+                wrong ? "密码不对，还能试 " + pin.FailsLeft + " 次" : pad ? "点数字，或直接敲键盘" : "敲键盘输密码；没键盘就点右边的小键盘";
+            Draw.Text(g, hint, small, kit.Dm(!done && (wait > 0 || wrong) ? theme.Danger : theme.Sub), row4, StringAlignment.Center);
+            if (pe > 0)
+            {
+                kit.DimK = me * pe;
+                var st = g.Save();
+                g.SetClip(card, CombineMode.Intersect);
+                using (var num = new Font("Segoe UI", 17 * s, FontStyle.Regular, GraphicsUnit.Pixel))
+                    PinUi.Pad(g, kit, "n", new RectangleF(b.Left, row4.Bottom + 12 * s, b.Width, 196 * s), num, small, pad && wait == 0 && !done);
+                g.Restore(st);
+            }
+            kit.DimK = 1;
         }
 
         protected override void Dispose(bool disposing)
@@ -411,9 +509,13 @@ namespace CodexAwaySteer
         const double DarkQuiet = 0.95, DarkAwake = 0.62, GlowCover = 1 / 255.0 + 0.001;
         const double Breathe = 2.9; // 呼吸一轮的秒数，照参考设计
 
-        public LockScreen(LockStyle style, string keyHint)
+        public event Action<int> PinKey;
+        readonly PinGate pin;
+
+        public LockScreen(LockStyle style, string keyHint, PinGate pin)
         {
             Style = style;
+            this.pin = pin;
             foreach (var sc in Screen.AllScreens)
             {
                 var c = new Catcher(sc.Bounds);
@@ -466,7 +568,8 @@ namespace CodexAwaySteer
             }
             if (primary == null) primary = catchers[0];
             var scr = Screen.FromPoint(Cursor.Position);
-            panel = new UnlockPanel(scr, style) { KeyHint = keyHint };
+            panel = new UnlockPanel(scr, style, pin) { KeyHint = keyHint };
+            panel.PinKey += k => { var h = PinKey; if (h != null) h(k); };
             panel.Unlocked += () => { var h = Unlocked; if (h != null) h(); };
             timer.Tick += (o, e) => Tick();
         }
@@ -522,10 +625,12 @@ namespace CodexAwaySteer
         {
             sent = o.sent;
             panel.SentCount = o.panel.SentCount; panel.Last = o.panel.Last; panel.Status = o.panel.Status;
+            panel.PadOpen = o.panel.PadOpen;
             panel.Decisions = o.panel.Decisions; panel.Waiting = o.panel.Waiting;
             UpdateQuiet();
         }
 
+        public void PinPressed(PinResult r) { panel.PinPressed(r); Wake(); }
         public void SetStatus(string s) { panel.Status = s; panel.Kick(); }
         public void SetDecisions(string s) { s = s ?? ""; if (panel.Decisions == s) return; panel.Decisions = s; panel.Kick(); }
         public void SetWaiting(string s) { if (panel.Waiting == s) return; panel.Waiting = s ?? ""; panel.Kick(); if (!string.IsNullOrEmpty(s)) Wake(); }
@@ -572,7 +677,9 @@ namespace CodexAwaySteer
             // 屏幕只在刚打开的 6 秒里是灰的；之后动鼠标只叫出面板，屏幕保持黑。
             float aw = !QuietStart && (DateTime.Now - start).TotalSeconds < 6 ? 1 : 0;
             awake += Math.Sign(aw - awake) * Math.Min(Math.Abs(aw - awake), dt / (aw > awake ? 0.4f : 2.5f));
-            if (!recent && panel.Visible01 && !leaving) panel.HidePanel();
+            // 敲到一半走开：面板收起时把没输完的清掉
+            if (!recent && panel.Visible01 && !leaving) { pin.ClearEntry(); panel.HidePanel(); }
+            panel.Tick();
 
             if (Style == LockStyle.Dark)
             {

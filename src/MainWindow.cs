@@ -27,6 +27,10 @@ namespace CodexAwaySteer
         public event Action<string, bool> WatchChanged;  // 对话编号、盯不盯
 
         public Settings Cfg;
+        public PinGate Pin;
+        readonly PinSheet sheet = new PinSheet();
+        float pinKnob;
+        Keys heldKey;
         public List<WatchedThread> Threads;
         public bool IdleAuto, AutoStart;
         public string GlowKeyText = "Ctrl+Alt+L", DarkKeyText = "Ctrl+Alt+K";
@@ -37,7 +41,7 @@ namespace CodexAwaySteer
 
         static readonly string[] Pages = { "托管", "自动托管", "自动继续", "快捷键", "记录", "通用" };
         static readonly string[] SegNames = { "按时间", "日出日落", "总是暗屏", "总是蓝光" };
-        static readonly string[][] Steppers = { new[] { "idleMinus", "idlePlus" }, new[] { "aMinus", "aPlus" }, new[] { "bMinus", "bPlus" } };
+        static readonly string[][] Steppers = { new[] { "idleMinus", "idlePlus" }, new[] { "aMinus", "aPlus" }, new[] { "bMinus", "bPlus" }, new[] { "gMinus", "gPlus" } };
         const int LW = 780, LH = 540, Side = 188;
 
         readonly Kit kit = new Kit();
@@ -67,6 +71,18 @@ namespace CodexAwaySteer
             KeyPreview = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             kit.Click += Fire;
+            ImeMode = ImeMode.Disable; // 这个窗口只收数字，免得输入法把它们截走
+            sheet.Finished += text => Changed(text);
+            KeyDown += (o, e) =>
+            {
+                if (!sheet.Open) return;
+                e.Handled = e.SuppressKeyPress = true;
+                if (e.KeyCode == heldKey && e.KeyCode != Keys.Back) return; // 按住不放只算一次
+                heldKey = e.KeyCode;
+                if (e.Modifiers == Keys.None) sheet.Key(e.KeyCode);
+                Kick();
+            };
+            KeyUp += (o, e) => { if (e.KeyCode == heldKey) heldKey = Keys.None; };
             anim.Tick += (o, e) => Step();
             MouseMove += (o, e) => { kit.Mouse(e.Location, false, false, "glowKey", "darkKey"); Kick(); };
             MouseLeave += (o, e) => { kit.Leave(); Kick(); };
@@ -79,7 +95,7 @@ namespace CodexAwaySteer
             MouseUp += (o, e) => { if (e.Button == MouseButtons.Left) { kit.Mouse(e.Location, false, true, "glowKey", "darkKey"); Kick(); } };
             MouseWheel += (o, e) => Wheel(e.Location, e.Delta);
             Deactivate += (o, e) => StopRecording();
-            VisibleChanged += (o, e) => { if (!Visible && WindowState == FormWindowState.Normal) savedPos = Location; }; // 不管怎么收起，下次都开在原位置
+            VisibleChanged += (o, e) => { if (!Visible) { sheet.CloseNow(); heldKey = Keys.None; } if (!Visible && WindowState == FormWindowState.Normal) savedPos = Location; }; // 不管怎么收起，下次都开在原位置
             FormClosing += (o, e) =>
             {
                 if (e.CloseReason != CloseReason.UserClosing) return;
@@ -97,7 +113,7 @@ namespace CodexAwaySteer
             if (appIcon == null) { appIcon = MakeIcon(); Icon = appIcon; }
             BackColor = Color.FromArgb(255, kit.T.Panel); // 普通窗口的背景色不能带透明度，会直接抛异常
             if (toPage != null) { int i = Array.IndexOf(Pages, toPage); if (i >= 0) GoPage(i, false); }
-            idleKnob = IdleAuto ? 1 : 0; autoKnob = AutoStart ? 1 : 0; contKnob = ContOn ? 1 : 0; watchKnobs.Clear();
+            idleKnob = IdleAuto ? 1 : 0; autoKnob = AutoStart ? 1 : 0; contKnob = ContOn ? 1 : 0; pinKnob = PinOn ? 1 : 0; watchKnobs.Clear();
             segPos = Cfg != null ? (int)Cfg.Mode : 0;
             if (!Visible)
             {
@@ -121,6 +137,7 @@ namespace CodexAwaySteer
         // 盯着的对话状态变了，托盘调用；这一页没开着就不用重画
         public void ThreadsChanged() { if (Visible && page == 2) Kick(); }
 
+        bool PinOn { get { return Pin != null && Pin.Enabled; } }
         bool ContOn { get { return Cfg != null && Cfg.AutoContinue; } }
 
         Icon appIcon;
@@ -167,6 +184,7 @@ namespace CodexAwaySteer
 
         void Fire(string key)
         {
+            if (sheet.Click(key)) { Kick(); return; }
             if (key.StartsWith("nav")) { GoPage(key[3] - '0', true); return; }
             if (AutoFire(key)) return;
             if (key.StartsWith("w:"))
@@ -193,6 +211,17 @@ namespace CodexAwaySteer
                 case "idle": IdleAuto = !IdleAuto; { var h = IdleAutoChanged; if (h != null) h(IdleAuto); } break;
                 case "auto": AutoStart = !AutoStart; { var h = AutoStartChanged; if (h != null) h(AutoStart); } break;
                 case "cont": { var h = AutoContinueChanged; if (h != null) h(!ContOn); } break;
+                case "pin": if (Pin != null) sheet.Start(Pin, Pin.Enabled ? PinSheet.Goal.Off : PinSheet.Goal.Set); break;
+                case "pinChange": if (Pin != null) sheet.Start(Pin, PinSheet.Goal.Change); break;
+                case "gMinus":
+                case "gPlus":
+                    if (PinOn)
+                    {
+                        int i = Math.Max(0, Array.IndexOf(Settings.GraceChoices, Cfg.PinGrace));
+                        int j = Math.Max(0, Math.Min(Settings.GraceChoices.Length - 1, i + (key == "gPlus" ? 1 : -1)));
+                        if (i != j) { Cfg.PinGrace = Settings.GraceChoices[j]; Changed("设置：刚进托管 " + Cfg.PinGrace + " 秒内不用密码"); }
+                    }
+                    break;
                 case "toKeys": GoPage(3, true); break;
                 case "toAuto": GoPage(1, true); break;
                 case "logOpen": Try(() => { var f = Log.TodayFile; if (File.Exists(f)) Process.Start("notepad.exe", "\"" + f + "\""); }); break;
@@ -289,6 +318,7 @@ namespace CodexAwaySteer
             logLines = lines;
         }
 
+        internal PinSheet Sheet { get { return sheet; } }
         internal void PreviewLog(List<string> lines) { logLines = lines; }
 
         void Step()
@@ -303,6 +333,8 @@ namespace CodexAwaySteer
             to(idleKnob, IdleAuto ? 1 : 0, 0.16f, v => idleKnob = v);
             to(autoKnob, AutoStart ? 1 : 0, 0.16f, v => autoKnob = v);
             to(contKnob, ContOn ? 1 : 0, 0.16f, v => contKnob = v);
+            to(pinKnob, PinOn ? 1 : 0, 0.16f, v => pinKnob = v);
+            moving |= sheet.Step(dt);
             if (Threads != null)
                 foreach (var t in Threads)
                 {
@@ -327,7 +359,7 @@ namespace CodexAwaySteer
         {
             kit.T = dark ? Theme.Current(true) : Theme.Light();
             s = scale; page = toPage; navPos = toPage; pageT = 1;
-            idleKnob = IdleAuto ? 1 : 0; autoKnob = AutoStart ? 1 : 0; contKnob = ContOn ? 1 : 0; watchKnobs.Clear(); recT = Recording != null ? 1 : 0;
+            idleKnob = IdleAuto ? 1 : 0; autoKnob = AutoStart ? 1 : 0; contKnob = ContOn ? 1 : 0; pinKnob = PinOn ? 1 : 0; watchKnobs.Clear(); recT = Recording != null ? 1 : 0;
             segPos = Cfg != null ? (int)Cfg.Mode : 0;
             int w = (int)(LW * s), h = (int)(LH * s);
             var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
@@ -409,6 +441,7 @@ namespace CodexAwaySteer
                     }
                 }
             }
+            sheet.Paint(g, kit, w, h);
         }
 
         void PaintPage(Graphics g, RectangleF c)
@@ -429,7 +462,7 @@ namespace CodexAwaySteer
                     "服务器负载高时 Codex 会自己干等好几分钟，替你插一句「继续」让它接着干",
                     "点右边的按键，再按想要的键，就能改",
                     "只记时间、对话名和结果，不记消息内容，保留 7 天",
-                    "开机启动和版本信息" };
+                    "开机启动、解锁密码和版本信息" };
                 Draw.Text(g, Pages[page], h1, T.Text, new RectangleF(x0, y, x1 - x0, 30 * s), StringAlignment.Near);
                 y += 32 * s;
                 if (subs[page].Length > 0) Draw.Text(g, subs[page], sub, T.Sub, new RectangleF(x0, y, x1 - x0, 20 * s), StringAlignment.Near);
@@ -483,7 +516,7 @@ namespace CodexAwaySteer
             if (!string.IsNullOrEmpty(Warning))
                 Draw.Text(g, Warning, small, T.Danger, new RectangleF(sc.Left + 18 * s, ty, sc.Width - 36 * s, 18 * s), StringAlignment.Near);
             else
-                Draw.Text(g, "解锁：按住屏幕中间的按钮 1 秒，或按快捷键", small, T.Faint, new RectangleF(sc.Left + 18 * s, ty, sc.Width - 36 * s, 18 * s), StringAlignment.Near);
+                Draw.Text(g, PinOn ? "解锁：动一下鼠标，输密码" : "解锁：按住屏幕中间的按钮 1 秒，或按快捷键", small, T.Faint, new RectangleF(sc.Left + 18 * s, ty, sc.Width - 36 * s, 18 * s), StringAlignment.Near);
         }
 
         void PageAuto(Graphics g, float x0, float x1, float y, Font body, Font small)
@@ -633,7 +666,7 @@ namespace CodexAwaySteer
                 var ic = new RectangleF(r.Left + 16 * s, r.Top + (r.Height - 34 * s) / 2, 42 * s, 34 * s);
                 kit.ModeIcon(g, ic, dark);
                 Draw.Text(g, dark ? "暗屏托管" : "蓝光托管", bold, T.Text, new RectangleF(ic.Right + 14 * s, r.Top + 13 * s, 200 * s, 22 * s), StringAlignment.Near);
-                Draw.Text(g, "托管中按这个键也能解锁", small, T.Sub, new RectangleF(ic.Right + 14 * s, r.Top + 37 * s, 240 * s, 18 * s), StringAlignment.Near);
+                Draw.Text(g, PinOn ? "托管中按这个键会叫出密码面板" : "托管中按这个键也能解锁", small, T.Sub, new RectangleF(ic.Right + 14 * s, r.Top + 37 * s, 240 * s, 18 * s), StringAlignment.Near);
                 bool rec = Recording == (dark ? LockStyle.Dark : LockStyle.Glow);
                 string kt = dark ? DarkKeyText : GlowKeyText;
                 float kw = Math.Max(96 * s, kit.KeyCapWidth(g, kt, rec, key, small));
@@ -651,7 +684,7 @@ namespace CodexAwaySteer
             string[] rules = {
                 "可以设成单个功能键（F1～F12、Pause 等），或 Ctrl / Alt / Shift / Win 加一个键",
                 "字母、数字、空格不能单按，不然打字时会误触发",
-                "托管中：组合键按一下就解锁，单个键要按住 1 秒，防误碰" };
+                PinOn ? "设了解锁密码，托管中按快捷键不会直接解锁，要输对密码" : "托管中：组合键按一下就解锁，单个键要按住 1 秒，防误碰" };
             foreach (var line in rules)
             {
                 Draw.Fill(g, new RectangleF(x0 + 2 * s, y + 8 * s, 4 * s, 4 * s), 2 * s, T.Faint);
@@ -726,9 +759,31 @@ namespace CodexAwaySteer
             kit.SwitchRow(g, kit["auto"], new RectangleF(x0 - 6 * s, y, x1 - x0 + 12 * s, 44 * s), "开机自动启动", autoKnob, body);
             y += 44 * s;
             Draw.Text(g, "开机后在托盘里待命，不会自己开始托管", small, T.Faint, new RectangleF(x0, y - 4 * s, x1 - x0, 18 * s), StringAlignment.Near);
-            y += 18 * s + 18 * s;
+            y += 18 * s + 8 * s;
+            kit.SwitchRow(g, kit["pin"], new RectangleF(x0 - 6 * s, y, x1 - x0 + 12 * s, 44 * s), "解锁密码", pinKnob, body);
+            y += 44 * s;
+            Draw.Text(g, "防小孩乱按：解锁要输 4～6 位数字。拦不住会用 Ctrl+Alt+Del 的人", small, T.Faint, new RectangleF(x0, y - 4 * s, x1 - x0, 18 * s), StringAlignment.Near);
+            y += 18 * s;
+            float pk = Draw.Ease(pinKnob);
+            if (pk > 0)
+            {
+                // 打开后才有的一行：余地秒数、改密码
+                kit.DimK = pk;
+                float ry = y + 10 * s;
+                Draw.Text(g, "刚进托管", body, kit.Dm(T.Text), new RectangleF(x0, ry, 70 * s, 30 * s), StringAlignment.Near);
+                int gr = Cfg != null ? Cfg.PinGrace : 10;
+                var st = new RectangleF(x0 + 72 * s, ry + 1 * s, 112 * s, 28 * s);
+                kit.Stepper(g, kit["gMinus"], kit["gPlus"], st, gr == 0 ? "不留" : gr + " 秒", body, PinOn);
+                Draw.Text(g, gr == 0 ? "一进去就要密码" : "内不用密码", body, kit.Dm(T.Sub), new RectangleF(st.Right + 10 * s, ry, 140 * s, 30 * s), StringAlignment.Near);
+                float mw = Draw.Measure(g, "修改密码", body) + 28 * s;
+                kit.TextButton(g, kit["pinChange"], new RectangleF(x1 - mw, ry, mw, 30 * s), "修改密码", body, kit.Dm(T.Accent));
+                kit["pinChange"].Enabled = PinOn;
+                kit.DimK = 1;
+                y += 44 * s * pk;
+            }
+            y += 14 * s;
             using (var pen = new Pen(T.Divider, 1)) g.DrawLine(pen, x0, y, x1, y);
-            y += 22 * s;
+            y += 20 * s;
             Draw.Text(g, "关于", bold, T.Text, new RectangleF(x0, y, 200 * s, 22 * s), StringAlignment.Near);
             y += 30 * s;
             Draw.Text(g, "托管 " + Version + " · 跟随系统的亮色和暗色", small, T.Sub, new RectangleF(x0, y, x1 - x0, 18 * s), StringAlignment.Near);

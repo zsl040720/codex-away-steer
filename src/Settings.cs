@@ -18,6 +18,8 @@ namespace CodexAwaySteer
         public int DarkFrom = 23 * 60, DarkTo = 7 * 60; // 固定时间：暗屏时段（一天里的分钟数）
         public string City = "北京";                 // 日出日落：城市
         public int SunDelay = 0;                     // 日出日落：日落后推迟多少分钟才变暗
+        public int PinGrace = 10;                    // 设了解锁密码时，刚进托管多少秒内不用输
+        public static readonly int[] GraceChoices = { 0, 10, 20, 30, 60 };
         public static readonly int[] IdleChoices = { 5, 10, 20, 30 };
         public HotkeySpec GlowKey = HotkeySpec.DefaultGlow, DarkKey = HotkeySpec.DefaultDark;
         public bool FirstRun { get; private set; }
@@ -75,6 +77,10 @@ namespace CodexAwaySteer
                         int n;
                         s.IdleMinutes = int.TryParse(value, out n) && Array.IndexOf(IdleChoices, n) >= 0 ? n : 10;
                         continue;
+                    case "PINGRACE":
+                        int pg;
+                        s.PinGrace = int.TryParse(value, out pg) && Array.IndexOf(GraceChoices, pg) >= 0 ? pg : 10;
+                        continue;
                     case "DARKFROM": s.DarkFrom = Minutes(value, 1439, 23 * 60); continue;
                     case "DARKTO": s.DarkTo = Minutes(value, 1439, 7 * 60); continue;
                     case "SUNDELAY": s.SunDelay = Minutes(value, 180, 0); continue;
@@ -105,7 +111,7 @@ namespace CodexAwaySteer
                     "\r\nAutoContinue=" + AutoContinue + "\r\nWatchExtra=" + string.Join(",", WatchExtra) +
                     "\r\nWatchSkip=" + string.Join(",", WatchSkip) +
                     "\r\nGlowKey=" + GlowKey.Serialize() + "\r\nDarkKey=" + DarkKey.Serialize() +
-                    "\r\nIdleMinutes=" + IdleMinutes + "\r\nAutoMode=" + Mode + "\r\nDarkFrom=" + DarkFrom + "\r\nDarkTo=" + DarkTo +
+                    "\r\nPinGrace=" + PinGrace + "\r\nIdleMinutes=" + IdleMinutes + "\r\nAutoMode=" + Mode + "\r\nDarkFrom=" + DarkFrom + "\r\nDarkTo=" + DarkTo +
                     "\r\nCity=" + City + "\r\nSunDelay=" + SunDelay + "\r\n",
                     new UTF8Encoding(false));
                 if (File.Exists(file)) File.Replace(tmp, file, null);

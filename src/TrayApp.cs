@@ -77,6 +77,8 @@ namespace CodexAwaySteer
         Icon iconOff, iconOn;
 
         LockScreen lockScreen, fadingOut;
+        readonly PinGate pin;
+        Timer pinRelease; // 密码对了，等手指离开数字键再撤掉拦截
         bool automaticEntry;
         readonly AutoContinue auto;
         Worker worker;
@@ -107,6 +109,7 @@ namespace CodexAwaySteer
             this.opts = opts;
             invoker.CreateControl();
             settings = Settings.Load(opts.DataDir);
+            pin = new PinGate(opts.DataDir);
             AwayState.Init(opts.DataDir);
             AwayState.Clear(); // 上次异常退出留下的「托管中」，启动时先清掉
             if (settings.FirstRun)
@@ -118,6 +121,7 @@ namespace CodexAwaySteer
             guard = new InputGuard(msg.Handle, settings.GlowKey, settings.DarkKey);
             msg.OnMsg = m => { var mm = m; guard.OnWndProc(ref mm); };
             guard.Hotkey += style => OnHotkey(style);
+            guard.PinKey += PressPin;
             guard.MouseActivity += () => { if (lockScreen != null) lockScreen.Wake(); };
 
             BuildIcons();
@@ -152,6 +156,7 @@ namespace CodexAwaySteer
             mainWindow.SettingsChanged += text => { settings.Save(); Log.Write(text); };
             mainWindow.IdleAutoChanged += on => { settings.IdleAuto = on; settings.Save(); Log.Write(on ? "设置：空闲自动托管 打开" : "设置：空闲自动托管 关闭"); };
             mainWindow.AutoStartChanged += on => { settings.AutoStart = on; settings.Save(); if (!opts.Sim) TryAutoStart(on); };
+            mainWindow.Pin = pin;
             mainWindow.RecordKey += BeginRecord;
             mainWindow.CancelRecord += EndRecord;
             mainWindow.ExitApp += ExitApp;
@@ -362,10 +367,27 @@ namespace CodexAwaySteer
         {
             if (lockScreen != null)
             {
+                if (pin.Required) { lockScreen.Wake(); return; } // 有密码：快捷键只叫出面板
                 Unlock("按了快捷键");
                 if (opts.Sim && opts.ExitAfterSec > 0) ExitAfterUnlock(); // 测试：热键解锁后就退出
             }
             else if ((DateTime.Now - unlockedAt).TotalSeconds > 1) Lock(style);
+        }
+
+        void PressPin(int key)
+        {
+            if (lockScreen == null || !pin.Enabled || pinRelease != null) return;
+            var r = pin.Press(key);
+            lockScreen.PinPressed(r);
+            if (r != PinResult.Ok) return;
+            var watch = Stopwatch.StartNew();
+            pinRelease = new Timer { Interval = 15 };
+            pinRelease.Tick += (o, e) =>
+            {
+                if (guard.PinKeyDown && watch.ElapsedMilliseconds < 2000) return;
+                Unlock("输对了密码");
+            };
+            pinRelease.Start();
         }
 
         void StartAutomatic()
@@ -379,8 +401,8 @@ namespace CodexAwaySteer
             if (lockScreen != null)
             {
                 var target = AutoStyle.AtHeartbeat(settings, now, automaticEntry, lockStyle);
-                // 不打断已经开始的长按解锁；松手后下一次心跳再换。
-                if (target != lockStyle && fadingOut == null && (Control.MouseButtons & MouseButtons.Left) == 0)
+                // 不打断已经开始的长按解锁或输密码；松手后下一次心跳再换。
+                if (target != lockStyle && fadingOut == null && pin.Entry.Length == 0 && pinRelease == null && (Control.MouseButtons & MouseButtons.Left) == 0)
                     SwitchStyle(target);
                 // 托管中：刷新心跳，顺手把 Claude/Codex 替你做的选择数显示到面板上
                 AwayState.Write(true, lockStyle, lockedAt);
@@ -394,7 +416,8 @@ namespace CodexAwaySteer
 
         LockScreen CreateScreen(LockStyle style)
         {
-            var screen = new LockScreen(style, UnlockHint());
+            var screen = new LockScreen(style, UnlockHint(), pin);
+            screen.PinKey += PressPin;
             screen.Unlocked += () => { if (screen == lockScreen) Unlock("按住了解锁按钮"); };
             return screen;
         }
@@ -442,6 +465,7 @@ namespace CodexAwaySteer
             mainWindow.Hide();
             sent = 0; lastSent = null;
             lockedAt = DateTime.Now;
+            pin.Begin(settings.PinGrace);
             lockScreen = CreateScreen(style);
             lockScreen.Show();
             SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
@@ -498,7 +522,9 @@ namespace CodexAwaySteer
 
         public void Unlock(string why)
         {
+            if (pinRelease != null) { pinRelease.Dispose(); pinRelease = null; }
             if (lockScreen == null) return;
+            pin.ClearEntry();
             // 先停手：后台循环马上取消，正在等的点击不会再发出去。
             if (worker != null) worker.Stop();
             if (auto != null) auto.Hosting(false);

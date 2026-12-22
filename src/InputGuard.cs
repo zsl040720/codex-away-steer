@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -34,12 +35,16 @@ namespace CodexAwaySteer
         Action<HotkeySpec> got;
         Action cancelled, cleared;
         uint captureKey;
+        readonly HashSet<int> digitsDown = new HashSet<int>(); // 按着没放的数字键：去掉自动重复
 
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] static extern bool GetCursorPos(out Native.POINT point);
 
         public event Action<LockStyle> Hotkey;
         public event Action MouseActivity;
+        public event Action<int> PinKey; // 托管中敲了数字（0～9）、退格或 Esc；按键本身照样拦下
+        // 还有数字键按着：这时撤掉拦截，自动重复会把数字打进别的程序
+        public bool PinKeyDown { get { return digitsDown.Count > 0; } }
         public bool HotkeysOk { get { return glow.Error == "" && dark.Error == ""; } }
         public string HotkeyError { get { return glow.Error + dark.Error; } }
 
@@ -218,9 +223,36 @@ namespace CodexAwaySteer
             else
             {
                 release = Match(glow, vk, up) | Match(dark, vk, up);
+                Digit(vk, up, (Marshal.ReadInt32(l, 8) & 1) != 0);
             }
             // 只放行进入前系统已接收过的相关键的抬起，避免解锁后 Ctrl/Alt 卡住。
             return release ? Native.CallNextHookEx(keyboard, code, w, l) : new IntPtr(1);
+        }
+
+        static readonly int[] NavDigits = { 0x2d, 0x23, 0x28, 0x22, 0x25, 0x0c, 0x27, 0x24, 0x26, 0x21 };
+
+        static int? PinKeyOf(int vk, bool extended)
+        {
+            if (vk >= 0x30 && vk <= 0x39) return vk - 0x30;
+            if (vk >= 0x60 && vk <= 0x69) return vk - 0x60;
+            if (vk == 8) return PinGate.Back;
+            if (vk == 27) return PinGate.Clear;
+            // 小键盘没开 NumLock 时发的是方向键一类；托管中 NumLock 也按不动，所以照数字认
+            int i = extended ? -1 : Array.IndexOf(NavDigits, vk);
+            return i >= 0 ? i : (int?)null;
+        }
+
+        void Digit(int vk, bool up, bool extended)
+        {
+            if (up) { digitsDown.Remove(vk); return; }
+            int? key = PinKeyOf(vk, extended);
+            if (key == null || Mods != 0 || !digitsDown.Add(vk)) return;
+            int current = generation, k = key.Value;
+            dispatch.BeginInvoke((Action)delegate
+            {
+                var h = PinKey;
+                if (Locked && generation == current && h != null) h(k);
+            });
         }
 
         void Capture(HotkeySpec key)
@@ -329,6 +361,7 @@ namespace CodexAwaySteer
             got = null;
             cleared = cancelled = null;
             captureKey = 0;
+            digitsDown.Clear();
             hotkeyPending = mousePending = false;
         }
 

@@ -17,6 +17,46 @@ namespace CodexAwaySteer
             Console.WriteLine("PASS " + label);
         }
 
+        static void CheckPin(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            string file = Path.Combine(dir, "unlock.pin");
+            double t = 100;
+            Func<double> clock = () => t;
+            var p = new PinGate(dir, clock);
+            Func<string, PinResult> type = s => { var r = PinResult.Typing; foreach (char c in s) r = p.Press(c - '0'); return r; };
+            p.Begin(10);
+            Check(!p.Enabled && !p.Required && p.FreeSeconds == 0 && type("2580") == PinResult.Typing && p.Entry == "", "没设密码：不要求、不收数字");
+            Check(!PinGate.Valid("123") && !PinGate.Valid("1234567") && !PinGate.Valid("12a4") && PinGate.Valid("1234") && PinGate.Valid("123456"), "只收 4～6 位数字");
+            p.Set("25803");
+            Check(!File.ReadAllText(file).Contains("25803"), "文件里没有密码原文");
+            p = new PinGate(dir, clock);
+            Check(p.Enabled && p.Len == 5, "重开后密码还在");
+            p.Begin(10);
+            Check(!p.Required && p.FreeSeconds == 10, "刚进托管不用密码");
+            t += 9.9; bool free = !p.Required; t += 0.2;
+            Check(free && p.Required && p.FreeSeconds == 0, "过了 10 秒才要密码");
+            type("258"); p.Press(PinGate.Back); bool back = p.Entry == "25"; p.Press(PinGate.Clear);
+            Check(back && p.Entry == "", "退格和清空");
+            Check(type("2580") == PinResult.Typing && p.Press(3) == PinResult.Ok && p.Entry == "", "输够位数、输对了马上通过");
+            for (int i = 0; i < 4; i++) if (type("11111") != PinResult.Wrong) throw new InvalidDataException("错密码没判错");
+            Check(p.FailsLeft == 1 && p.WaitSeconds == 0, "连错 4 次还能再试");
+            Check(type("11111") == PinResult.Wrong && p.WaitSeconds == 30 && type("25803") == PinResult.Blocked && p.Entry == "", "连错 5 次要等 30 秒，这时输对也不行");
+            t += 30.1;
+            Check(p.WaitSeconds == 0 && p.FailsLeft == 5 && type("25803") == PinResult.Ok, "等完 30 秒恢复");
+            p.Set("1234");
+            Check(p.Len == 4 && p.Try("25803") == PinResult.Wrong && p.Try("1234") == PinResult.Ok, "改密码后旧的不能用");
+            p.Remove();
+            Check(!p.Enabled && !File.Exists(file) && !new PinGate(dir, clock).Enabled, "关掉后不再要密码");
+            foreach (var junk in new[] { "", "1|9|50000|AAAA|BBBB", "乱写" })
+            {
+                File.WriteAllText(file, junk);
+                if (new PinGate(dir, clock).Enabled) throw new InvalidDataException("坏文件被当成密码");
+            }
+            Check(true, "密码文件坏了当作没设，不会把人关在外面");
+            File.Delete(file);
+        }
+
         sealed class StatusQueue : IQueueSource
         {
             int round;
@@ -290,6 +330,7 @@ namespace CodexAwaySteer
             Console.OutputEncoding = new System.Text.UTF8Encoding(false);
             if (args[0] == "--own") { ContinueChecks.SimWindow(args[1], Check); return 0; }
             if (args[0] == "--windows") { CheckWindows(args[1]); return 0; }
+            if (args[0] == "--pin") { HotkeyChecks.PinRun(args[1], args[2], Check); return 0; }
             if (args[0] == "--keys") { new HotkeyChecks().Run(Check); return 0; }
             if (args.Length == 2) { CheckWaiting(args[0], args[1]); return 0; }
             CheckWaiting(null, null);
@@ -314,6 +355,7 @@ namespace CodexAwaySteer
 
             Settings.Simulating = true;
             CheckTrayClicks();
+            CheckPin(Path.Combine(dir, "pin"));
             CheckAutomatic(Path.Combine(dir, "automatic"));
             var a = Settings.Load(dir);
             Check(a.FirstRun && a.AutoStart && a.IdleAuto, "首次运行默认值");
@@ -331,8 +373,10 @@ namespace CodexAwaySteer
             Check(!a.FirstRun && !b.FirstRun && b.AutoStart && !b.IdleAuto, "设置保存与重载");
             Check(b.GlowKey.Display == "F9" && b.DarkKey.IsEmpty, "自定义快捷键与未设置状态重载");
             b.AutoStart = false;
+            bool ten = b.PinGrace == 10; b.PinGrace = 30;
             b.Save();
             Check(!Settings.Load(dir).AutoStart, "替换已有设置");
+            Check(ten && Settings.Load(dir).PinGrace == 30, "不用密码的秒数默认 10，改了能存住");
             Settings.ApplyAutoStart(true);
             Settings.ApplyAutoStart(false);
 

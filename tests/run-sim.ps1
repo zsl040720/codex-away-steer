@@ -41,6 +41,9 @@ if ($LASTEXITCODE -ne 0) { throw "真实窗口检查失败：$LASTEXITCODE" }
 if (Test-Hosting) { Write-Host 'SKIP 正在托管，不运行热键和模拟窗口检查'; return }
 & $check --keys
 if ($LASTEXITCODE -ne 0) { throw "热键测试失败：$LASTEXITCODE" }
+if (Test-Hosting) { Write-Host 'SKIP 正在托管，不运行密码解锁检查'; return }
+& $check --pin $exe (Join-Path $dir 'pin')
+if ($LASTEXITCODE -ne 0) { throw "密码解锁测试失败：$LASTEXITCODE" }
 
 $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
             "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
@@ -150,7 +153,7 @@ try {
         $result = [IO.File]::ReadAllText($probe, $utf8)
         if ((Mock-Title) -ne $initial -or $result -match 'MOCK_PAYLOAD|正文哨兵' -or
             (Test-Path -LiteralPath $data)) { throw '只读探测产生副作用或读取正文' }
-        if (!$result.Contains('当前对话：未识别') -or $result.Contains('引导设置')) { break }
+        if (!$result.Contains('当前对话：未识别')) { break }
         Start-Sleep -Milliseconds 200
     } while ($ready.Elapsed.TotalSeconds -lt 12)
     Assert-Check ($result.Contains('当前对话：原对话')) '模拟探测执行成功'
