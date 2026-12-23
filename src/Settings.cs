@@ -10,6 +10,7 @@ namespace CodexAwaySteer
     sealed class Settings
     {
         public bool AutoContinue = false;
+        public bool SaverOnly;                       // 只当屏保：照常锁屏和调暗，Codex 那一套全停；各项原来的设置不动，关掉就恢复
         public List<string> WatchSkip = new List<string>();
         public bool IdleAuto = true;
         public bool AutoStart = true;
@@ -97,6 +98,7 @@ namespace CodexAwaySteer
                 else if (!bool.TryParse(value, out on)) continue;
                 if (key.Equals("IdleAuto", StringComparison.OrdinalIgnoreCase)) s.IdleAuto = on;
                 if (key.Equals("HudTip", StringComparison.OrdinalIgnoreCase)) s.HudTip = on;
+                if (key.Equals("SaverOnly", StringComparison.OrdinalIgnoreCase)) s.SaverOnly = on;
                 if (key.Equals("AutoStart", StringComparison.OrdinalIgnoreCase)) s.AutoStart = on;
             }
             return s;
@@ -109,7 +111,7 @@ namespace CodexAwaySteer
             try
             {
                 File.WriteAllText(tmp, "IdleAuto=" + IdleAuto + "\r\nAutoStart=" + AutoStart +
-                    "\r\nHudTip=" + HudTip + "\r\nAutoContinue=" + AutoContinue + "\r\nWatchSkip=" + string.Join(",", WatchSkip) +
+                    "\r\nHudTip=" + HudTip + "\r\nSaverOnly=" + SaverOnly + "\r\nAutoContinue=" + AutoContinue + "\r\nWatchSkip=" + string.Join(",", WatchSkip) +
                     "\r\nGlowKey=" + GlowKey.Serialize() + "\r\nDarkKey=" + DarkKey.Serialize() +
                     "\r\nPinGrace=" + PinGrace + "\r\nIdleMinutes=" + IdleMinutes + "\r\nAutoMode=" + Mode + "\r\nDarkFrom=" + DarkFrom + "\r\nDarkTo=" + DarkTo +
                     "\r\nCity=" + City + "\r\nSunDelay=" + SunDelay + "\r\n",

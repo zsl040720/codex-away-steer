@@ -80,6 +80,7 @@ namespace CodexAwaySteer
         readonly PinGate pin;
         Timer pinRelease; // 密码对了，等手指离开数字键再撤掉拦截
         bool automaticEntry;
+        bool saver; // 这一次托管只当屏保：不碰 Codex，也不对外说「不在」
         readonly AutoContinue auto;
         Worker worker;
         bool pendingWorker;
@@ -164,6 +165,8 @@ namespace CodexAwaySteer
 
             menuWindow.AutoContinueChanged += SetAutoContinue;
             mainWindow.AutoContinueChanged += SetAutoContinue;
+            menuWindow.SaverChanged += SetSaver;
+            mainWindow.SaverChanged += SetSaver;
             mainWindow.WatchChanged += SetWatch;
             if (!opts.Sim)
             {
@@ -176,7 +179,7 @@ namespace CodexAwaySteer
                 });
                 auto.Counted += back => Ui(() =>
                 {
-                    if (lockScreen == null) return;
+                    if (lockScreen == null || saver) return;
                     // 托管前发的、进来才恢复的不算，免得恢复比继续还多
                     if (!back) continued++; else if (recovered < continued) recovered++;
                     lockScreen.SetCount(CountText(), null);
@@ -210,6 +213,12 @@ namespace CodexAwaySteer
         {
             settings.AutoContinue = on;
             SaveWatch("设置：卡住自动继续 " + (on ? "打开" : "关闭"));
+        }
+
+        void SetSaver(bool on)
+        {
+            settings.SaverOnly = on;
+            SaveWatch("设置：只当屏保 " + (on ? "打开" : "关闭"));
         }
 
         void SetWatch(string id, bool on)
@@ -273,7 +282,7 @@ namespace CodexAwaySteer
         {
             bool on = lockScreen != null;
             tray.Icon = on ? iconOn : iconOff;
-            string t = on ? "托管中 · " + CountText() : "托管：单击打开快捷菜单，双击打开主窗口";
+            string t = on ? saver ? "屏保中" : "托管中 · " + CountText() : "托管：单击打开快捷菜单，双击打开主窗口";
             tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
             miStart.Enabled = miGlow.Enabled = miDark.Enabled = miMain.Enabled = !on;
             trayClicks.Enabled = !on;
@@ -414,6 +423,7 @@ namespace CodexAwaySteer
                 // 不打断已经开始的长按解锁或输密码；松手后下一次心跳再换。
                 if (target != lockStyle && fadingOut == null && pin.Entry.Length == 0 && pinRelease == null && (Control.MouseButtons & MouseButtons.Left) == 0)
                     SwitchStyle(target);
+                if (saver) return;
                 // 托管中：刷新心跳，顺手把 Claude/Codex 替你做的选择数显示到面板上
                 AwayState.Write(true, lockStyle, lockedAt);
                 lockScreen.SetDecisions(AwayState.CountText(AwayState.Read(lockedAt)));
@@ -426,7 +436,7 @@ namespace CodexAwaySteer
 
         LockScreen CreateScreen(LockStyle style)
         {
-            var screen = new LockScreen(style, UnlockHint(), pin);
+            var screen = new LockScreen(style, UnlockHint(), pin) { Saver = saver };
             screen.PinKey += PressPin;
             screen.Unlocked += () => { if (screen == lockScreen) Unlock("按住了解锁按钮"); };
             return screen;
@@ -475,6 +485,7 @@ namespace CodexAwaySteer
             mainWindow.Hide();
             sent = continued = recovered = 0; lastSent = null;
             lockedAt = DateTime.Now;
+            saver = settings.SaverOnly;
             pin.Begin(settings.PinGrace);
             lockScreen = CreateScreen(style);
             lockScreen.Show();
@@ -492,9 +503,10 @@ namespace CodexAwaySteer
             }
             lockStyle = style;
             automaticEntry = automatic;
-            Log.Write((automatic ? "自动进入" : "手动进入") + (style == LockStyle.Glow ? "蓝光托管" : "暗屏托管"));
-            AwayState.Write(true, style, lockedAt);
+            Log.Write((automatic ? "自动进入" : "手动进入") + (style == LockStyle.Glow ? "蓝光托管" : "暗屏托管") + (saver ? "（只当屏保）" : ""));
             UpdateTray();
+            if (saver) return;
+            AwayState.Write(true, style, lockedAt);
             if (auto != null) auto.Hosting(true);
             StartWorker();
         }
@@ -505,16 +517,16 @@ namespace CodexAwaySteer
             pendingWorker = false;
             IQueueSource q = opts.Sim ? (IQueueSource)new FileQueue(opts.SimQueueFile) : new AppServerQueue();
             var w = new Worker(q, opts.Target, opts.IntervalMs, auto);
-            w.Status += st => Ui(() => { if (lockScreen != null && worker == w) lockScreen.SetStatus(st); });
+            w.Status += st => Ui(() => { if (lockScreen != null && worker == w && !saver) lockScreen.SetStatus(st); });
             w.WaitingForApproval += names => Ui(() =>
             {
-                if (worker != w) return;
+                if (worker != w || saver) return;
                 waiting = names == null ? new System.Collections.Generic.List<string>() : new System.Collections.Generic.List<string>(names);
                 if (lockScreen != null) lockScreen.SetWaiting(WaitingText());
             });
             w.Sent += name => Ui(() =>
             {
-                if (worker != w) return;
+                if (worker != w || saver) return;
                 sent++;
                 lastSent = name + " " + DateTime.Now.ToString("HH:mm");
                 if (lockScreen != null) lockScreen.SetCount(CountText(), lastSent);
@@ -556,6 +568,14 @@ namespace CodexAwaySteer
             }
             ls.Leave(() => ls.Dispose());
             var mins = (int)Math.Round((DateTime.Now - lockedAt).TotalMinutes);
+            if (saver)
+            {
+                // 屏保没有要汇报的，不弹气泡
+                Log.Write("解锁（" + why + "），这次屏保 " + mins + " 分钟");
+                summary = "上次屏保：" + lockedAt.ToString("M月d日 HH:mm") + "，共 " + mins + " 分钟";
+                UpdateTray();
+                return;
+            }
             Log.Write("解锁（" + why + "），这次托管 " + mins + " 分钟，送出 " + sent + " 条" + ContinuedText());
             summary = "上次托管：" + lockedAt.ToString("M月d日 HH:mm") + "，共 " + mins + " 分钟，送出 " + sent + " 条" + ContinuedText();
             UpdateTray();

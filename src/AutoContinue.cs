@@ -20,6 +20,7 @@ namespace CodexAwaySteer
         public bool Persistent, Watched;
         public WatchState State;
         public int Seconds, SentCount;
+        public bool Compacting;
     }
 
     // 只读连接不复用事务，数据库换代、占用或结构不对时由本轮调用方跳过。
@@ -107,6 +108,18 @@ namespace CodexAwaySteer
             [DataMember] public string call_id { get; set; }
             [DataMember] public string status { get; set; }
             [DataMember] public Limits rate_limits { get; set; }
+            [DataMember] public Usage info { get; set; }
+        }
+        [DataContract]
+        public sealed class Usage
+        {
+            [DataMember] public Tokens last_token_usage { get; set; }
+            [DataMember] public double? model_context_window { get; set; }
+        }
+        [DataContract]
+        public sealed class Tokens
+        {
+            [DataMember] public double total_tokens { get; set; }
         }
         [DataContract]
         public sealed class Limits
@@ -129,10 +142,17 @@ namespace CodexAwaySteer
         public TurnSample Copy() { return (TurnSample)MemberwiseClone(); }
         public DateTime Utc;
         public bool Busy, Ended, Limited, Failed, Retryable, Overload;
+        public bool Compacting, NearFull; // 正在压缩上下文；上下文快满，随时会压缩
         public bool CanWait { get { return !Busy && !Ended && !Limited && (!Failed || Retryable); } }
+        // 压缩时 Codex 要等一到四分钟才写下一条记录，偶尔更久，不能按普通的 90 秒算卡住。
+        public int Patience { get { return Overload ? 20 : Compacting ? 600 : NearFull ? 300 : 90; } }
         public string Reason
         {
-            get { return Overload ? "服务器负载高" : Failed ? "连接中断" : "等待模型超过 90 秒"; }
+            get
+            {
+                return Overload ? "服务器负载高" : Failed ? "连接中断" :
+                    (Compacting ? "压缩上下文" : "等待模型") + "超过 " + Patience + " 秒";
+            }
         }
 
         // 倒读完整的行。长度只用来发现并发写入；绝不按文件修改时间推算等待时间。
@@ -176,7 +196,7 @@ namespace CodexAwaySteer
                 var sample = new TurnSample { Length = file.Length };
                 var outputs = new HashSet<string>();
                 var reader = new DataContractJsonSerializer(typeof(RolloutEvent));
-                bool sawLimit = false;
+                bool sawLimit = false, sawUsage = false;
                 foreach (var line in Lines(file, sample.Length))
                 {
                     RolloutEvent ev;
@@ -194,7 +214,7 @@ namespace CodexAwaySteer
                             && file.Length == sample.Length) return previous;
                     }
                     bool started = ev.type == "event_msg" && p.type == "task_started";
-                    if (sample.Progress == 0 && (ev.type == "response_item" || started))
+                    if (sample.Progress == 0 && (ev.type == "response_item" || ev.type == "compacted" || started))
                     {
                         sample.Progress = line.Key + 1;
                         DateTime utc;
@@ -210,6 +230,11 @@ namespace CodexAwaySteer
                     if (ev.type == "event_msg")
                     {
                         if (p.type == "task_complete" || p.type == "turn_aborted") sample.Ended = true;
+                        if (p.info != null && p.info.last_token_usage != null && p.info.model_context_window > 0 && !sawUsage)
+                        {
+                            sawUsage = true;
+                            sample.NearFull = p.info.last_token_usage.total_tokens >= p.info.model_context_window * 0.85;
+                        }
                         if (p.rate_limits != null && !sawLimit)
                         {
                             sawLimit = true;
@@ -314,6 +339,9 @@ namespace CodexAwaySteer
         static readonly string RetrySql = "SELECT " + Field("error_kind") + "," + Field("delay") + "," + Field("retries") +
             ",ts FROM logs WHERE thread_id=? AND target='codex_core::responses_retry' AND instr(feedback_log_body||' ','turn_id='||?||' ')>0 ORDER BY id DESC LIMIT 1";
 
+        // 压缩一开始 Codex 就记一行日志；对话记录里要等压缩完才有。
+        const string CompactSql = "SELECT 1 FROM logs WHERE thread_id=? AND target LIKE 'codex_core::compact%' AND ts>=CAST(? AS INTEGER) LIMIT 1";
+
         internal static double Delay(string value)
         {
             if (string.IsNullOrEmpty(value)) return 0;
@@ -360,6 +388,8 @@ namespace CodexAwaySteer
             if (sample.Ended) return sample;
             using (var db = new WatchDb(root, "logs_2.sqlite"))
             {
+                long from = (long)Math.Floor((sample.Utc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds);
+                sample.Compacting = db.Rows(CompactSql, t.Id, from.ToString(CultureInfo.InvariantCulture)).Count > 0;
                 var logs = db.Rows(RetrySql, t.Id, sample.Turn);
                 if (logs.Count != 0)
                 {
@@ -452,7 +482,7 @@ namespace CodexAwaySteer
                 return;
             }
             if (s.Busy) { State = WatchState.Working; return; }
-            int threshold = s.Overload ? 20 : 90;
+            int threshold = s.Patience;
             Seconds = (int)Math.Min(int.MaxValue, Math.Max(0, now - since));
             if (awaiting)
             {
@@ -544,6 +574,7 @@ namespace CodexAwaySteer
         {
             return current != null && current.CanWait && current.Turn == sample.Turn && current.Failed == sample.Failed &&
                 current.Progress == sample.Progress && current.Output == sample.Output &&
+                current.Compacting == sample.Compacting &&
                 (!sample.Overload || current.Overload);
         }
 
@@ -568,11 +599,12 @@ namespace CodexAwaySteer
     {
         sealed class Selection
         {
-            public readonly bool Enabled;
+            public readonly bool Enabled, Paused; // Paused：只当屏保，连看都不看
             readonly HashSet<string> skip;
             public Selection(Settings cfg)
             {
-                Enabled = cfg.AutoContinue;
+                Paused = cfg.SaverOnly;
+                Enabled = cfg.AutoContinue && !Paused;
                 skip = new HashSet<string>(cfg.WatchSkip);
             }
             // 卡住和开没开持续模式无关：列表里的都盯，除非用户单独关掉。
@@ -597,7 +629,7 @@ namespace CodexAwaySteer
         Thread thread;
         volatile Selection current;
         volatile bool hosting;
-        bool loaded, startup = true;
+        bool loaded, resting, startup = true;
 
         public AutoContinue(string dir, TargetSpec spec, Settings cfg)
             : this(dir, cfg, new WatchSource(Environment.GetEnvironmentVariable("CODEX_HOME") ??
@@ -802,6 +834,18 @@ namespace CodexAwaySteer
         {
             var cfg = current;
             var token = stop.Token;
+            if (cfg.Paused)
+            {
+                lock (Gate)
+                {
+                    // 刚切过来时手上还有没送完的，撤回自己那条，只试一次；之后不读记录、不连 Codex
+                    if (!resting) foreach (var job in jobs.Values.ToArray()) Settle(job, true, token);
+                    clocks.Clear();
+                    resting = startup = true;
+                }
+                return new List<WatchedThread>();
+            }
+            resting = false;
             lock (Gate)
             {
                 if (!loaded)
@@ -856,6 +900,7 @@ namespace CodexAwaySteer
                     }
                     row.State = clock.State;
                     row.Seconds = clock.Seconds;
+                    row.Compacting = sample != null && sample.Compacting;
                     row.SentCount = clock.SentCount;
                 }
             }

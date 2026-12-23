@@ -16,6 +16,7 @@ namespace CodexAwaySteer
         public event Action<LockStyle> StartLock;
         public event Action OpenMain;   // 「更多设置」
         public event Action ExitApp;
+        public event Action<bool> SaverChanged;        // 「只当屏保」开关
         public event Action<bool> AutoContinueChanged; // 「卡住自动继续」开关
 
         public string GlowKeyText = "Ctrl+Alt+L", DarkKeyText = "Ctrl+Alt+K"; // 空串 = 未设置
@@ -28,7 +29,7 @@ namespace CodexAwaySteer
         readonly Kit kit = new Kit();
         readonly Timer anim = new Timer { Interval = 15 };
         float s = 1;
-        float shown, target, contKnob;
+        float shown, target, contKnob, saverKnob;
         DateTime last = DateTime.Now;
         const int Margin = 24;
         const int W = 300;
@@ -50,7 +51,7 @@ namespace CodexAwaySteer
 
         int PanelH()
         {
-            float h = 16 + 22 + 12 + 56 + 8 + 56 + 8 + 40 + 8 + 18; // 标题、两张卡、自动继续开关、状态行
+            float h = 16 + 22 + 12 + 56 + 8 + 56 + 8 + 40 + 40 + 8 + 18; // 标题、两张卡、两个开关、状态行
             if (!string.IsNullOrEmpty(Summary)) h += 4 + 18;
             if (!string.IsNullOrEmpty(Warning)) h += 4 + 18;
             h += 12 + 1 + 6 + 32 + 8; // 分隔线、底部按钮
@@ -98,7 +99,7 @@ namespace CodexAwaySteer
             int w = (int)(W * s) + Margin * 2, h = PanelH();
             Bounds = icon.HasValue ? Place(icon.Value, scr, w, h) : Place(cur, scr, w, h);
             closing = false;
-            contKnob = ContOn ? 1 : 0;
+            contKnob = ContOn ? 1 : 0; saverKnob = Saver ? 1 : 0;
             shown = 0; target = 1;
             if (!Visible) Show();
             Activate();
@@ -144,7 +145,7 @@ namespace CodexAwaySteer
         internal void Preview(bool dark, float scale, string hoverKey, bool down)
         {
             kit.T = Theme.Menu(dark);
-            s = scale; shown = 1; target = 1; contKnob = ContOn ? 1 : 0;
+            s = scale; shown = 1; target = 1; contKnob = ContOn ? 1 : 0; saverKnob = Saver ? 1 : 0;
             Bounds = new Rectangle(-10000, -10000, (int)(W * s) + Margin * 2, PanelH());
             Render(); // 先画一遍定出命中区
             foreach (var it in kit.Items.Values) { it.HoverT = it.Key == hoverKey ? 1 : 0; it.DownT = it.Key == hoverKey && down ? 1 : 0; }
@@ -153,13 +154,20 @@ namespace CodexAwaySteer
 
         void Kick() { last = DateTime.Now; if (!anim.Enabled) anim.Start(); }
 
-        bool ContOn { get { return Cfg != null && Cfg.AutoContinue; } }
+        bool Saver { get { return Cfg != null && Cfg.SaverOnly; } }
+        bool ContOn { get { return Cfg != null && Cfg.AutoContinue && !Saver; } } // 当屏保时跟着停
 
         // 盯着的对话状态变了，托盘调用；菜单开着才重画
         public void ThreadsChanged() { if (Visible && !closing) Kick(); }
 
         void Fire(string key)
         {
+            if (key == "saver")
+            {
+                var c = SaverChanged; if (c != null && Cfg != null) c(!Cfg.SaverOnly);
+                Kick();
+                return;
+            }
             if (key == "cont") // 开关类：拨完菜单留着，看得到变化
             {
                 var c = AutoContinueChanged; if (c != null && Cfg != null) c(!Cfg.AutoContinue);
@@ -186,6 +194,8 @@ namespace CodexAwaySteer
             if (ns != shown) { shown = ns; moving = true; }
             float nk = Kit.Toward(contKnob, ContOn ? 1 : 0, dt / 0.16f);
             if (nk != contKnob) { contKnob = nk; moving = true; }
+            nk = Kit.Toward(saverKnob, Saver ? 1 : 0, dt / 0.16f);
+            if (nk != saverKnob) { saverKnob = nk; moving = true; }
             if (shown <= 0 && target <= 0) { anim.Stop(); Hide(); return; }
             Render();
             if (!moving) anim.Stop();
@@ -203,6 +213,7 @@ namespace CodexAwaySteer
         string ContText(out bool bad)
         {
             bad = false;
+            if (Saver) return "已暂停";
             if (Threads == null) return "";
             int watched = 0, stuck = 0, gave = 0;
             foreach (var t in Threads)
@@ -255,8 +266,10 @@ namespace CodexAwaySteer
                     ModeRow(g, kit["dark"], new RectangleF(x0, y, x1 - x0, 56 * s), true, "暗屏托管", DarkKeyText, cardT, key, small);
                     y += 56 * s + 8 * s;
 
+                    kit.SwitchRow(g, kit["saver"], new RectangleF(x0 - 4 * s, y, x1 - x0 + 10 * s, 40 * s), "只当屏保", saverKnob, body);
+                    y += 40 * s;
                     var cr = new RectangleF(x0 - 4 * s, y, x1 - x0 + 10 * s, 40 * s);
-                    kit.SwitchRow(g, kit["cont"], cr, "自动继续", contKnob, body);
+                    kit.SwitchRow(g, kit["cont"], cr, "自动继续", contKnob, body, saverKnob);
                     bool bad;
                     string ct = ContText(out bad);
                     Draw.Text(g, ct, small, bad ? T.Danger : T.Faint, new RectangleF(cr.Right - 52 * s - 110 * s, y, 104 * s, 40 * s), StringAlignment.Far);

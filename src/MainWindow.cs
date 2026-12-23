@@ -24,6 +24,7 @@ namespace CodexAwaySteer
         public event Action<LockStyle> RecordKey;      // 点了键帽：开始录制这个形态的快捷键
         public event Action CancelRecord;              // 录制中点了别处、再点一次键帽或窗口失去焦点
         public event Action ExitApp;
+        public event Action<bool> SaverChanged;
         public event Action<bool> AutoContinueChanged;   // 「自动继续」总开关
         public event Action<string, bool> WatchChanged;  // 对话编号、应不应用
 
@@ -45,7 +46,7 @@ namespace CodexAwaySteer
             "启动、解锁和版本信息" };
         static readonly string[] NavIcons = { "home", "again", "list", "gear" };
         static readonly string[] SegNames = { "按时间", "日出日落", "始终暗屏", "始终蓝光" };
-        const int LW = 840, LH = 600, Pad = 28;   // 逻辑尺寸；Pad 是四周留给投影的边
+        const int LW = 840, LH = 640, Pad = 28;   // 逻辑尺寸；Pad 是四周留给投影的边
         const float NavStep = 42, NavH = 38, SegW = 72, RowH = 46, RowH2 = 50;
 
         readonly Kit kit = new Kit();
@@ -62,7 +63,7 @@ namespace CodexAwaySteer
         float pageT = 1;                // 切页 0..1
         Bitmap back, bg, before, after; // 画布；不变的底（投影、极光、侧栏）；切页时的旧内容和新内容，各画一次，之后只混合
         bool bgDark;
-        float idleKnob, autoKnob, contKnob, pinKnob, extraT, recT;
+        float idleKnob, autoKnob, contKnob, saverKnob, pinKnob, extraT, recT;
         AutoMode extraMode = AutoMode.Sun; // 「显示方式」下面那两行眼下是哪一种的
         LockStyle lastSlot;
         Point? savedPos;
@@ -186,7 +187,7 @@ namespace CodexAwaySteer
         // 所有过渡直接到位：刚打开和出预览图时用
         void Settle()
         {
-            idleKnob = IdleAuto ? 1 : 0; autoKnob = AutoStart ? 1 : 0; contKnob = ContOn ? 1 : 0; pinKnob = PinOn ? 1 : 0; recT = Recording != null ? 1 : 0;
+            idleKnob = IdleAuto ? 1 : 0; autoKnob = AutoStart ? 1 : 0; contKnob = ContOn ? 1 : 0; saverKnob = SaverOn ? 1 : 0; pinKnob = PinOn ? 1 : 0; recT = Recording != null ? 1 : 0;
             watchKnobs.Clear(); swaps.Reset();
             nav.Snap(page * NavStep, page * NavStep + NavH);
             int m = Cfg != null ? (int)Cfg.Mode : 0;
@@ -202,7 +203,8 @@ namespace CodexAwaySteer
         public void ThreadsChanged() { if (Visible && page <= 1) Kick(); }
 
         bool PinOn { get { return Pin != null && Pin.Enabled; } }
-        bool ContOn { get { return Cfg != null && Cfg.AutoContinue; } }
+        bool SaverOn { get { return Cfg != null && Cfg.SaverOnly; } }
+        bool ContOn { get { return Cfg != null && Cfg.AutoContinue && !SaverOn; } } // 当屏保时跟着停，原来的设置还在
 
         Icon appIcon;
         // 任务栏用的图标：和侧栏左上角一样的小屏幕（蓝边）
@@ -284,6 +286,7 @@ namespace CodexAwaySteer
                 case "guide": guide.Show(); break;
                 case "idle": IdleAuto = !IdleAuto; { var h = IdleAutoChanged; if (h != null) h(IdleAuto); } break;
                 case "auto": AutoStart = !AutoStart; { var h = AutoStartChanged; if (h != null) h(AutoStart); } break;
+                case "saver": { var h = SaverChanged; if (h != null) h(!SaverOn); } break;
                 case "cont": { var h = AutoContinueChanged; if (h != null) h(!ContOn); } break;
                 case "pin": if (Pin != null) sheet.Start(Pin, Pin.Enabled ? PinSheet.Goal.Off : PinSheet.Goal.Set); break;
                 case "pinChange": if (Pin != null) sheet.Start(Pin, PinSheet.Goal.Change); break;
@@ -389,6 +392,7 @@ namespace CodexAwaySteer
             to(idleKnob, IdleAuto ? 1 : 0, 0.2f, v => idleKnob = v);
             to(autoKnob, AutoStart ? 1 : 0, 0.2f, v => autoKnob = v);
             to(contKnob, ContOn ? 1 : 0, 0.2f, v => contKnob = v);
+            to(saverKnob, SaverOn ? 1 : 0, 0.2f, v => saverKnob = v);
             to(pinKnob, PinOn ? 1 : 0, 0.2f, v => pinKnob = v);
             to(recT, Recording != null ? 1 : 0, 0.15f, v => recT = v);
             if (Threads != null)
@@ -558,7 +562,7 @@ namespace CodexAwaySteer
                 var k = new Kit { T = T, S = s };
                 k.ModeIcon(g, new RectangleF(sd.Left + 18 * s, sd.Top + 19 * s, 27 * s, 21 * s), false);
                 Draw.Text(g, "托管", title, T.Text, new RectangleF(sd.Left + 55 * s, sd.Top + 17 * s, 100 * s, 25 * s), StringAlignment.Near);
-                Draw.Text(g, "离开时，Codex 继续工作", tag, T.Sub, new RectangleF(sd.Left + 18 * s, sd.Top + 46 * s, 156 * s, 18 * s), StringAlignment.Near);
+                Draw.Text(g, "离开时，电脑继续工作", tag, T.Sub, new RectangleF(sd.Left + 18 * s, sd.Top + 46 * s, 156 * s, 18 * s), StringAlignment.Near);
                 Draw.Text(g, "版本 " + Version, tag, T.Sub, new RectangleF(sd.Left + 18 * s, sd.Bottom - 34 * s, 140 * s, 18 * s), StringAlignment.Near);
             }
         }
@@ -678,7 +682,9 @@ namespace CodexAwaySteer
             using (var small = F(13))
             {
                 Draw.Text(g, Pages[page], h1, T.Text, new RectangleF(x0, y, 300 * s, 28 * s), StringAlignment.Near);
-                Draw.Text(g, Subs[page], small, T.Sub, new RectangleF(x0, y + 31 * s, x1 - x0, 18 * s), StringAlignment.Near);
+                var sub = new RectangleF(x0, y + 31 * s, x1 - x0, 18 * s);
+                if (page == 0) swaps.Text(g, kit, "sub0", SaverOn ? "锁定键盘和鼠标，不操作 Codex" : Subs[0], small, T.Sub, sub, StringAlignment.Near);
+                else Draw.Text(g, Subs[page], small, T.Sub, sub, StringAlignment.Near);
                 y += 63 * s;
                 float bottom = Win.Bottom - 24 * s;
                 switch (page)
@@ -797,6 +803,10 @@ namespace CodexAwaySteer
             for (int i = 0; i < 2; i++) ModeCard(g, new RectangleF(x0 + i * (cw + gap), y, cw, ch), i == 1, bold, body, small);
             y += ch + 12 * s;
 
+            Card(g, new RectangleF(x0, y, x1 - x0, RowH2 * s));
+            Toggle(g, "saver", Row(g, x0, x1, y, RowH2, "只当屏保", "只锁屏，暂停自动引导和自动继续；关闭后恢复原来的设置", false, body, small), saverKnob);
+            y += (RowH2 + 12) * s;
+
             Draw.Text(g, "自动托管", small, T.Sub, new RectangleF(x0 + 4 * s, y, 200 * s, 18 * s), StringAlignment.Near);
             y += 24 * s;
             float ik = Draw.Ease(idleKnob), ek = Draw.Ease(extraT);
@@ -842,6 +852,7 @@ namespace CodexAwaySteer
         {
             var T = kit.T;
             c = T.Sub;
+            if (SaverOn) return "Codex 功能已暂停";
             if (Threads == null) return "正在读取对话";
             int work = 0, stop = 0;
             foreach (var t in Threads)
@@ -917,7 +928,7 @@ namespace CodexAwaySteer
             {
                 case WatchState.Idle: r = "空闲"; c = T.Sub; break;
                 case WatchState.Working: r = "工作中"; c = T.Good; break;
-                case WatchState.Waiting: r = "等待响应 " + t.Seconds + " 秒"; c = T.Good; break;
+                case WatchState.Waiting: r = (t.Compacting ? "正在压缩上下文 " : "等待响应 ") + t.Seconds + " 秒"; c = T.Good; break;
                 case WatchState.Stuck: r = "已停住 " + t.Seconds + " 秒"; c = T.Warn; break;
                 case WatchState.Sent: r = "已发送「继续」，等待恢复"; c = T.Warn; break;
                 case WatchState.GaveUp: r = "多次尝试后仍未恢复"; c = T.Danger; break;
@@ -930,18 +941,18 @@ namespace CodexAwaySteer
         {
             var T = kit.T;
             Card(g, new RectangleF(x0, y, x1 - x0, RowH2 * s));
-            Toggle(g, "cont", Row(g, x0, x1, y, RowH2, "自动继续", "只发送「继续」，不会确认权限，也不会改动你的消息", false, body, small), contKnob);
+            Toggle(g, "cont", Row(g, x0, x1, y, RowH2, "自动继续", SaverOn ? "「只当屏保」已打开，自动继续暂停" : "只发送「继续」，不会确认权限，也不会改动你的消息", false, body, small), contKnob, !SaverOn);
             y += RowH2 * s + 15 * s;
             Draw.Text(g, "应用到这些对话", small, T.Sub, new RectangleF(x0 + 4 * s, y, 200 * s, 18 * s), StringAlignment.Near);
             Draw.Text(g, "显示最近一天的对话", small, T.Sub, new RectangleF(x1 - 204 * s, y, 200 * s, 18 * s), StringAlignment.Far);
             y += 25 * s;
 
-            int n = Threads == null ? 0 : Threads.Count;
+            int n = Threads == null || SaverOn ? 0 : Threads.Count;
             float rh = RowH * s;
             var box = new RectangleF(x0, y, x1 - x0, n == 0 ? 96 * s : Math.Min(bottom - y, n * rh));
             listBox = box;
             Card(g, box);
-            if (n == 0) { Draw.Text(g, Threads == null ? "正在读取对话" : "最近一天没有对话", body, T.Sub, box, StringAlignment.Center); return; }
+            if (n == 0) { Draw.Text(g, SaverOn ? "关闭「只当屏保」后显示对话" : Threads == null ? "正在读取对话" : "最近一天没有对话", body, T.Sub, box, StringAlignment.Center); return; }
             watchMax = Math.Max(0, n * rh - box.Height);
             watchScroll = Math.Min(watchScroll, watchMax);
             var state = g.Save();

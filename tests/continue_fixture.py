@@ -52,3 +52,6 @@ with sqlite3.connect(root / "logs_2.sqlite") as db:
     for i, thread, turn, delay, ts in [(1,1,101,"20s",now-20),(2,1,101,"368s",now-20),(3,1,102,"500ms",now-20),(4,12,112,"368s",now-300)]:
         db.execute("INSERT INTO logs VALUES (?,?,?,?,?)", (i,key(thread),"codex_core::responses_retry",
                    f'turn_id={key(turn)} error_kind="server_overloaded" delay={delay} retries=1', ts))
+    # 对话13：最后一条记录之后开始压缩；对话14：压缩早已结束，之后又有进度
+    for i, thread, ts in [(5,13,now-15),(6,14,now-300)]:
+        db.execute("INSERT INTO logs VALUES (?,?,?,?,?)", (i,key(thread),"codex_core::compact_remote_v2::attempt","MOCK_PAYLOAD",ts))

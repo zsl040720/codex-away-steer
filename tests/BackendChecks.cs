@@ -443,6 +443,11 @@ namespace CodexAwaySteer
             bool ten = b.PinGrace == 10; b.PinGrace = 30;
             b.Save();
             Check(!Settings.Load(dir).AutoStart, "替换已有设置");
+            Check(!b.SaverOnly, "旧设置里没有「只当屏保」时默认关");
+            b.SaverOnly = b.AutoContinue = true; b.Save();
+            b = Settings.Load(dir);
+            Check(b.SaverOnly && b.AutoContinue, "只当屏保能存住，不改自动继续原来的设置");
+            b.SaverOnly = b.AutoContinue = false; b.Save();
             Check(ten && Settings.Load(dir).PinGrace == 30, "不用密码的秒数默认 10，改了能存住");
             Settings.ApplyAutoStart(true);
             Settings.ApplyAutoStart(false);

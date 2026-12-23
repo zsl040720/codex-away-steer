@@ -50,6 +50,9 @@ namespace CodexAwaySteer
             Check(s.Overload && !s.Failed && s.CanWait && WatchSource.Delay("60001ms") > 60 &&
                 WatchSource.Delay("60s") == 60 && WatchSource.Delay("bad") == 0, "只认当前轮最新重试：delay=368s");
             Check(read(12).CanWait && !read(12).Overload, "重试之后又有进度，旧的繁忙记录作废");
+            Check(read(13).Compacting && read(13).Patience == 600 && !read(14).Compacting && read(14).Patience == 90,
+                "正在压缩上下文能认出来，压缩完就恢复 90 秒");
+            Check(!ContinueTicket.Same(read(14), read(13)), "发送前一刻开始压缩也不发");
             Check(read(2).Failed && read(2).Retryable && read(2).Overload && read(4).Retryable, "失败库：负载高字符串和断线对象");
             Check(!read(3).CanWait && !read(9).CanWait && !read(10).CanWait && !read(11).CanWait, "额度、内容拦截、未知失败和登录失效不发");
             bool overloaded;
@@ -93,6 +96,11 @@ namespace CodexAwaySteer
             Check(sample(limit).Limited && !sample(limit + limit.Replace("100", "19")).Limited, "最近额度达上限不发，以最新一次为准");
             Check(sample(call + done.Replace("\"call_id\"", "\"output\":\"" + new string('x', 160000) + "\",\"call_id\"")).CanWait,
                 "跨多个读取块的工具结果配对");
+            string full = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"total_tokens\":359000},\"model_context_window\":380000}}}\n";
+            string empty = full.Replace("359000", "30000");
+            Check(sample(call + done + full).NearFull && !sample(call + done + full + empty).NearFull, "上下文快满以最近一次用量为准");
+            string packed = "{\"type\":\"compacted\",\"payload\":{\"message\":\"MOCK_PAYLOAD\"}}\n";
+            Check(sample(call + done + packed).Progress > sample(call + done).Progress, "压缩完成算新进度，重新计时");
         }
 
         static TurnSample Wait()
@@ -129,6 +137,19 @@ namespace CodexAwaySteer
             s.Output = s.Progress = 6;
             c.Observe(s, 1201, utc, false);
             Check(c.RecoveredNow && c.Attempts == 0 && c.SentCount == 3, "新模型输出恢复，重置连试次数，保留累计数");
+            foreach (bool known in new[] { true, false })
+            {
+                var w = Wait();
+                w.Compacting = known;
+                w.NearFull = true;
+                int wait = known ? 600 : 300;
+                var k = new WatchClock();
+                k.Observe(w, 0, utc, false);
+                k.Observe(w, wait - 1, utc, false);
+                Check(k.State == WatchState.Waiting, known ? "压缩中不满 10 分钟不发" : "上下文快满时不满 5 分钟不发");
+                k.Observe(w, wait, utc, false);
+                Check(k.Due, known ? "压缩超过 10 分钟仍判卡" : "上下文快满时超过 5 分钟仍判卡");
+            }
             s.Overload = true;
             c.Observe(s, 1220, utc, false);
             Check(!c.Due, "负载高等满 20 秒前不发");
@@ -149,7 +170,7 @@ namespace CodexAwaySteer
             public TurnSample Sample = Wait();
             public long Time;
             public bool Active, RefuseDelete;
-            public int Adds, Clicks, Alerts, Reads;
+            public int Adds, Clicks, Alerts, Reads, Connects;
             public Action AfterAdd, BeforeClick, OnRead;
             public readonly List<AppServerQueue.Entry> Items = new List<AppServerQueue.Entry>();
             public readonly List<string> Deleted = new List<string>();
@@ -186,7 +207,7 @@ namespace CodexAwaySteer
             }
             public AutoContinue Service(string root, Settings cfg)
             {
-                var watcher = new AutoContinue(root, cfg, this, token => this, () => Active, () => Time, Click);
+                var watcher = new AutoContinue(root, cfg, this, token => { Connects++; return this; }, () => Active, () => Time, Click);
                 watcher.Alert += msg => Alerts++;
                 return watcher;
             }
@@ -221,6 +242,27 @@ namespace CodexAwaySteer
             Check(svc.Poll(utc).Single().State == WatchState.Waiting && f.Adds == 1, "6 秒内出现模型输出，停止重试");
             Check(counted == "继恢" && LockScreen.Counts(3, 0, 0) == "已送出 3 条" &&
                 LockScreen.Counts(3, 2, 1) == "已送出 3 条 · 继续 2 次 · 恢复 1 次", "托管面板单独数继续和恢复，没发过就不显示");
+
+            f = new Fake();
+            cfg.SaverOnly = true;
+            svc = f.Service(root, cfg);
+            Check(svc.Poll(utc).Count == 0 && f.Reads == 0 && f.Connects == 0 && f.Adds == 0 && f.Alerts == 0,
+                "只当屏保：自动继续开着也不读记录、不连 Codex、不提醒");
+            cfg.SaverOnly = false;
+            svc.Configure(cfg);
+            svc.Poll(utc);
+            Check(f.Adds == 1 && f.Clicks == 1, "关掉只当屏保，自动继续照原来的设置恢复");
+            f = new Fake();
+            svc = f.Service(root, cfg);
+            svc.Hosting(true);
+            svc.Poll(utc);
+            cfg.SaverOnly = true;
+            svc.Configure(cfg);
+            svc.Poll(utc);
+            int links = f.Connects;
+            svc.Poll(utc);
+            Check(f.Adds == 1 && f.Deleted.Single() == "own1" && f.Clicks == 0 && f.Connects == links, "切成只当屏保时撤回自己没送完的，之后不再连接");
+            cfg.SaverOnly = false;
 
             f = new Fake();
             f.OnRead = () => { if (f.Reads == 2) f.Sample.Progress++; };

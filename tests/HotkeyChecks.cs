@@ -151,7 +151,7 @@ namespace CodexAwaySteer
                 Tap(Keys.Back);
                 guard.EndCapture();
                 check(onUi && entered == 0 && string.Join(",", recorded) == "F23,Ctrl+F22,取消,清空",
-                    "界面线程录制、重复去重、抑制旧热键、Esc 取消、Backspace 清空");
+                    "界面线程录制、重复去重、抑制旧热键、Esc 取消、Backspace 清空（收到 " + recorded.Count + " 个，应为 4 个）");
 
                 Tap(Keys.F23);
                 check(entered == 1, "换键冲突后旧单键仍可按一下进入");

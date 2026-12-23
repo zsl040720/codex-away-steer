@@ -160,12 +160,12 @@ namespace CodexAwaySteer
         }
 
         // 一行文字 + 右边一个开关
-        public void SwitchRow(Graphics g, Item it, RectangleF r, string text, float knob, Font f)
+        public void SwitchRow(Graphics g, Item it, RectangleF r, string text, float knob, Font f, float dim = 0)
         {
             float s = S;
-            Place(it, r);
+            Place(it, r, dim < 0.5f);
             if (it.HoverT > 0) Draw.Fill(g, r, 8 * s, Draw.Alpha(T.CardHover, it.HoverT));
-            Draw.Text(g, text, f, T.Text, new RectangleF(r.Left + 6 * s, r.Top, r.Width - 60 * s, r.Height), StringAlignment.Near);
+            Draw.Text(g, text, f, Draw.Mix(T.Text, T.Faint, dim), new RectangleF(r.Left + 6 * s, r.Top, r.Width - 60 * s, r.Height), StringAlignment.Near);
             Switch(g, new RectangleF(r.Right - 6 * s - 36 * s, r.Top + (r.Height - 20 * s) / 2, 36 * s, 20 * s), knob, it.DownT);
         }
 

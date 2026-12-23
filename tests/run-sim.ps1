@@ -168,7 +168,20 @@ try {
     & $check $tag minimized
     Assert-Check ($LASTEXITCODE -eq 0 -and [AwaySimWindow]::IsIconic($hwnd) -and
         (Mock-Title) -eq $initial) '等待批准不改变窗口和对话'
+    # 只当屏保：队列里有消息也不碰窗口，不对外说「不在」
     if (Test-Hosting) { throw '检测到真实托管，停止模拟' }
+    $saverData = Join-Path $dir 'saver'
+    [void][IO.Directory]::CreateDirectory($saverData)
+    [IO.File]::WriteAllText((Join-Path $saverData 'settings.ini'), "IdleAuto=False`r`nAutoContinue=True`r`nSaverOnly=True`r`n", $utf8)
+    $app = Start-Local $exe "--sim `"$queue`" --data `"$saverData`" --lock dark --exit-after 9"
+    $said = $false
+    while (!$app.WaitForExit(500)) {
+        $f = Join-Path $saverData 'state.json'
+        try { if ((Test-Path -LiteralPath $f) -and [IO.File]::ReadAllText($f).Contains('"hosting":true')) { $said = $true } } catch { }
+    }
+    $saverLog = [IO.File]::ReadAllText((Get-ChildItem -LiteralPath (Join-Path $saverData 'logs') -Filter '*.log')[0].FullName, $utf8)
+    Assert-Check ($app.ExitCode -eq 0 -and !$said -and (Mock-Title) -eq $initial -and [AwaySimWindow]::IsIconic($hwnd) -and
+        $saverLog.Contains('只当屏保') -and $saverLog.Contains('这次屏保') -and !$saverLog.Contains('送出')) '只当屏保：9 秒内不还原窗口、不点引导、不公布托管状态'
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $app = Start-Local $exe "$simArgs --lock dark --exit-after 40"
     Wait-Until {
