@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace CodexAwaySteer
@@ -14,6 +15,20 @@ namespace CodexAwaySteer
         public string QuietText; // 暗屏时屏幕中间那行很暗的小字（只在主屏）
         public PointF QuietOffset; // 每隔几分钟换个位置，防 OLED 烙印（相对屏幕宽高的比例）
         public float Scale = 1;
+
+        // 空光标：只用在自己的盖层上，不改系统光标；程序没了，盖层跟着没，指针自然恢复。
+        [DllImport("user32.dll")] static extern IntPtr CreateCursor(IntPtr inst, int hotX, int hotY, int w, int h, byte[] and, byte[] xor);
+        internal static readonly Cursor Blank = MakeBlank();
+        static Cursor MakeBlank()
+        {
+            var and = new byte[128];
+            for (int i = 0; i < and.Length; i++) and[i] = 0xff;
+            var h = CreateCursor(IntPtr.Zero, 0, 0, 32, 32, and, new byte[128]);
+            return h == IntPtr.Zero ? Cursors.Default : new Cursor(h);
+        }
+
+        // 指针正停在这层上时，改了马上生效，不用等鼠标再动
+        public bool Pointer { set { var c = value ? Cursors.Default : Blank; if (Cursor != c) Cursor = c; } }
 
         public Catcher(Rectangle bounds)
         {
@@ -611,7 +626,18 @@ namespace CodexAwaySteer
         {
             lastActivity = DateTime.Now;
             if (!leaving) panel.ShowPanel();
+            UpdatePointer();
         }
+
+        // 暗屏：指针跟着解锁面板走，面板在就看得见，面板淡完就藏起来。蓝光屏幕本来就看得见，不藏。
+        void UpdatePointer()
+        {
+            bool show = Style != LockStyle.Dark || leaving || panel.Visible01 || (DateTime.Now - lastActivity).TotalSeconds < 6;
+            foreach (var c in catchers) c.Pointer = show;
+        }
+        internal bool PointerHidden { get { return catchers.TrueForAll(c => c.Cursor == Catcher.Blank); } }
+        internal bool PointerShown { get { return catchers.TrueForAll(c => c.Cursor == Cursors.Default); } }
+        internal bool PanelShown { get { return panel.Visible01; } }
 
         // 自动发的「继续」单独算；没发过就不显示，免得多一串 0。
         internal static string Counts(int sent, int continued, int recovered)
@@ -663,6 +689,7 @@ namespace CodexAwaySteer
         public void Leave(Action done)
         {
             leaving = true;
+            UpdatePointer();
             panel.HidePanel();
             leaveDone = done;
         }
@@ -689,6 +716,7 @@ namespace CodexAwaySteer
             // 敲到一半走开：面板收起时把没输完的清掉
             if (!recent && panel.Visible01 && !leaving) { pin.ClearEntry(); panel.HidePanel(); }
             panel.Tick();
+            UpdatePointer();
 
             if (Style == LockStyle.Dark)
             {

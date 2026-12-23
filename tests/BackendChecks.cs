@@ -242,6 +242,49 @@ namespace CodexAwaySteer
             Application.DoEvents();
         }
 
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct CursorInfo { public int Size, Flags; public IntPtr Cursor; public Point At; }
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
+        static IntPtr RealCursor()
+        {
+            var i = new CursorInfo { Size = System.Runtime.InteropServices.Marshal.SizeOf(typeof(CursorInfo)) };
+            return GetCursorInfo(ref i) ? i.Cursor : IntPtr.Zero;
+        }
+
+        // 真的盖上屏幕看指针（约 15 秒），不移动用户的鼠标
+        static void CheckPointer(string dir)
+        {
+            var pin = new PinGate(dir);
+            foreach (bool saver in new[] { false, true })
+            {
+                var dark = new LockScreen(LockStyle.Dark, "", pin) { Saver = saver };
+                string tag = saver ? "只当屏保" : "托管";
+                try
+                {
+                    dark.Show();
+                    Pump(1500);
+                    Check(dark.PanelShown && dark.PointerShown && RealCursor() != Catcher.Blank.Handle, tag + "暗屏刚打开还灰着：面板和指针都在");
+                    Pump(5500);
+                    Check(!dark.PanelShown && dark.PointerHidden && RealCursor() == Catcher.Blank.Handle, tag + "暗屏黑下来：面板收起，屏幕上的指针真的没了");
+                    dark.Wake();
+                    Check(dark.PointerShown && RealCursor() != Catcher.Blank.Handle, tag + "暗屏动一下鼠标：指针马上出现");
+                    bool gone = false;
+                    dark.Leave(() => gone = true);
+                    Pump(700);
+                    Check(gone && dark.PointerShown, tag + "解锁淡出时指针看得见");
+                }
+                finally { dark.Dispose(); }
+                Pump(100);
+                Check(RealCursor() != Catcher.Blank.Handle, tag + "解锁后指针恢复正常");
+            }
+            var next = new LockScreen(LockStyle.Dark, "", pin) { QuietStart = true };
+            try { next.Show(); Pump(300); Check(next.PointerHidden, "到点自动换成暗屏：指针一开始就藏着"); }
+            finally { next.Dispose(); }
+            var glow = new LockScreen(LockStyle.Glow, "", pin) { QuietStart = true };
+            try { glow.Show(); Pump(300); Check(glow.PointerShown && !glow.PanelShown, "蓝光托管不藏指针"); }
+            finally { glow.Dispose(); }
+        }
+
         static void CheckWindows(string dir)
         {
             // 预览不会执行 Open 里的背景色、图标和 Show。让消息循环里的异常也使检查失败。
@@ -332,6 +375,7 @@ namespace CodexAwaySteer
                 Pump(30);
                 Check(!main.Visible, "主窗口隐藏");
             }
+            CheckPointer(dir);
 
             using (var menu = new MenuWindow { Cfg = settings })
             {
