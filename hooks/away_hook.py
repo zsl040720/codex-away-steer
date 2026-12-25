@@ -7,16 +7,29 @@
 底线
   - 读不到状态、状态坏了、心跳超时、程序出错：一律当作「不在托管」，什么都不拦。
   - 托管只用来跳过普通提问，不算任何授权；从不输出 allow，不碰权限确认。
+
+改收件地址（可选，和托管无关）
+  同名对话换了编号后，经 Agent HUD 发往旧编号的消息会送不到。hud-redirect.json 里写了名字
+  （{"names": ["对话名"]}）才起作用：把旧编号或名字换成同名对话里最近在用的那个。
+  只改 to 一项，权限照旧；拿不准或出错就原样放行。
 """
 import datetime
 import json
 import os
+import re
 import sys
 import time
 
 ROOT = os.path.join(os.environ.get("LOCALAPPDATA", ""), "CodexAwaySteer")
 STATE = os.environ.get("AWAY_STATE_FILE") or os.path.join(ROOT, "state.json")
 DECISIONS = os.environ.get("AWAY_DECISIONS_DIR") or os.path.join(ROOT, "decisions")
+REDIRECT = os.environ.get("AWAY_REDIRECT_FILE") or os.path.join(ROOT, "hud-redirect.json")
+REDIRECT_LOG = os.environ.get("AWAY_REDIRECT_LOG") or os.path.join(ROOT, "logs", "redirect.log")
+PROJECTS = os.environ.get("AWAY_PROJECTS_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "projects")
+SEND_TOOL = "mcp__agent-hud__send_message"
+SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+TAIL_BYTES = 16 * 1024 * 1024  # 标题会反复写进记录，从尾部往前最多找这么多
+TIE_SECONDS = 60  # 两个同名对话的活动时间差不到这么多，就算分不清
 STALE_SECONDS = 30
 LIMIT = 600  # 单个字段最多保留的字数，防止把大段内容写进记录
 
@@ -92,12 +105,91 @@ def deny(reason):
     sys.stdout.write(json.dumps(out, ensure_ascii=False))
 
 
+def title_of(path):
+    """对话眼下的标题：从文件尾部往前找最后一条标题记录，别的内容不解析。"""
+    with open(path, "rb") as f:
+        pos = f.seek(0, os.SEEK_END)
+        stop, rest = max(0, pos - TAIL_BYTES), b""
+        while pos > stop:
+            size = min(1 << 20, pos - stop)
+            pos -= size
+            f.seek(pos)
+            lines = (f.read(size) + rest).split(b"\n")
+            rest = lines.pop(0) if pos > 0 else b""  # 开头半行留给前一块拼
+            for line in reversed(lines):
+                if len(line) > 4096 or b'"custom-title"' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("type") == "custom-title":
+                    return row.get("customTitle")
+    return None
+
+
+def sessions():
+    """{对话编号: (最近活动时间, 记录文件)}。同一编号可能在两个项目目录里，取新的。"""
+    found = {}
+    for project in os.scandir(PROJECTS):
+        if not project.is_dir():
+            continue
+        for f in os.scandir(project.path):
+            sid, ext = os.path.splitext(f.name)
+            if ext != ".jsonl" or not SESSION_ID.fullmatch(sid):
+                continue
+            at = f.stat().st_mtime
+            if sid not in found or at > found[sid][0]:
+                found[sid] = (at, f.path)
+    return found
+
+
+def redirect(tool_input):
+    to = tool_input.get("to")
+    if not isinstance(to, str) or not to or not os.path.exists(REDIRECT):
+        return
+    with open(REDIRECT, encoding="utf-8-sig") as f:
+        names = json.load(f)["names"]
+    if not isinstance(names, list):
+        return
+    known = sessions()
+    name = to if to in names else title_of(known[to][1]) if to in known else None
+    if not isinstance(name, str) or name not in names:
+        return
+    current = None
+    for sid, (at, path) in sorted(known.items(), key=lambda x: -x[1][0]):
+        if current and current[1] - at >= TIE_SECONDS:
+            break
+        if title_of(path) != name:
+            continue
+        if current:
+            return  # 两个都刚用过，分不清
+        current = (sid, at)
+    if not current or current[0] == to:
+        return
+    out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": dict(tool_input, to=current[0])}}
+    sys.stdout.write(json.dumps(out, ensure_ascii=False))
+    try:
+        os.makedirs(os.path.dirname(REDIRECT_LOG), exist_ok=True)
+        with open(REDIRECT_LOG, "a", encoding="utf-8", newline="\n") as f:
+            f.write("%s  改收件地址：%s -> %s\n" % (datetime.datetime.now().isoformat(" ", "seconds"),
+                                              to if to in known else "（按名字）", current[0]))
+    except OSError:
+        pass  # 记不了不影响改地址
+
+
 def run_hook():
     try:
         data = json.load(sys.stdin)
     except Exception:
         return 0
-    if not isinstance(data, dict) or hosting() is None:
+    if not isinstance(data, dict):
+        return 0
+    if data.get("hook_event_name") == "PreToolUse" and data.get("tool_name") == SEND_TOOL:
+        if isinstance(data.get("tool_input"), dict):
+            redirect(data["tool_input"])
+        return 0
+    if hosting() is None:
         return 0
     event = data.get("hook_event_name")
     if event == "PreToolUse":

@@ -3,6 +3,7 @@
 用法：
   python -I hooks/install_claude_hooks.py            安装或更新
   python -I hooks/install_claude_hooks.py --remove   卸载
+  python -I hooks/install_claude_hooks.py --redirect 对话名   安装，并打开「改收件地址」（说明见 away_hook.py）
 
 做的事：
   1. 把 away_hook.py 复制到 %LOCALAPPDATA%\\CodexAwaySteer\\hooks\\（和托管工具放一起，不依赖仓库位置）。
@@ -20,6 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TARGET_DIR = os.path.join(os.environ["LOCALAPPDATA"], "CodexAwaySteer", "hooks")
 TARGET = os.path.join(TARGET_DIR, "away_hook.py")
 SETTINGS = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
+REDIRECT = os.path.join(os.environ["LOCALAPPDATA"], "CodexAwaySteer", "hud-redirect.json")
 MARK = "away_hook.py"
 PRE_MATCHER = "AskUserQuestion|ExitPlanMode|mcp__ccd_session__start_session"
 
@@ -39,6 +41,12 @@ def ours(group):
 
 def main():
     remove = "--remove" in sys.argv
+    name = None
+    if "--redirect" in sys.argv:
+        i = sys.argv.index("--redirect") + 1
+        name = sys.argv[i].strip() if i < len(sys.argv) else ""
+        if not name or name.startswith("--"):
+            raise SystemExit("--redirect 后面要写对话名")
     with open(SETTINGS, encoding="utf-8") as f:
         raw = f.read()
     data = json.loads(raw)
@@ -50,7 +58,11 @@ def main():
         os.makedirs(TARGET_DIR, exist_ok=True)
         shutil.copyfile(os.path.join(HERE, "away_hook.py"), TARGET)
         entry = {"type": "command", "command": python_exe(), "args": ["-I", TARGET, "hook"], "timeout": 10}
-        hooks["PreToolUse"].append({"matcher": PRE_MATCHER, "hooks": [dict(entry)]})
+        if name:
+            with open(REDIRECT, "w", encoding="utf-8", newline="\n") as f:
+                json.dump({"names": [name]}, f, ensure_ascii=False)
+        matcher = PRE_MATCHER + ("|mcp__agent-hud__send_message" if os.path.exists(REDIRECT) else "")
+        hooks["PreToolUse"].append({"matcher": matcher, "hooks": [dict(entry)]})
         hooks["UserPromptSubmit"].append({"hooks": [dict(entry)]})
     for event in ("PreToolUse", "UserPromptSubmit"):
         if not hooks[event]:

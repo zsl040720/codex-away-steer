@@ -79,6 +79,14 @@ python -I .\hooks\install_claude_hooks.py --remove
 
 安装时只往 `~\.claude\settings.json` 里追加两条钩子，已有的钩子不动；装之前的原设置会备份成 `settings.json.away-backup-original`。安装要用真正的 Python，不能用 WindowsApps 里的那个 `python.exe`。
 
+**同名对话换了编号，消息自动改地址（可选，默认关）**：Claude 对话退回或重开后编号会变，经 Agent HUD 发往旧编号的消息会送不到。用下面的命令安装，发给这个名字的旧编号时，会换成同名对话里最近在用的那个；收件人直接写名字也行。
+
+```powershell
+python -I .\hooks\install_claude_hooks.py --redirect 对话名
+```
+
+它和托管开没开无关，只改收件人，不改正文，也不替你放行权限。找不到、分不清或出错时，消息照原样发出。每改一次，在 `%LOCALAPPDATA%\CodexAwaySteer\logs\redirect.log` 记一行编号。想关掉，删除 `%LOCALAPPDATA%\CodexAwaySteer\hud-redirect.json` 即可。
+
 ## 它会碰什么、不会碰什么
 
 - 只点两样东西：Codex 侧栏里的对话名，以及「引导」按钮。命令权限确认、别的按钮、别的程序都不碰。
