@@ -83,6 +83,8 @@ namespace CodexAwaySteer
         bool saver; // 这一次托管只当屏保：不碰 Codex，也不对外说「不在」
         readonly AutoContinue auto;
         readonly QuotaStore quota;
+        readonly CloseStore close;
+        Closer closer;
         readonly QuotaSource quotaSource;
         Worker worker;
         bool pendingWorker;
@@ -114,6 +116,7 @@ namespace CodexAwaySteer
             settings = Settings.Load(opts.DataDir);
             pin = new PinGate(opts.DataDir);
             AwayState.Init(opts.DataDir);
+            if (settings.Sleep) AwayState.Presence = Presence.Restore(AwayState.StateFile, DateTime.Now);
             AwayState.Clear(); // 上次异常退出留下的「托管中」，启动时先清掉
             bool first = settings.FirstRun;
             if (first)
@@ -157,7 +160,7 @@ namespace CodexAwaySteer
             menuWindow.OpenMain += OpenMain;
             menuWindow.ExitApp += ExitApp;
             mainWindow.StartLock += style => Lock(style);
-            mainWindow.SettingsChanged += text => { settings.Save(); Log.Write(text); };
+            mainWindow.SettingsChanged += text => { settings.Save(); Log.Write(text); ApplySleep(); };
             mainWindow.IdleAutoChanged += on => { settings.IdleAuto = on; settings.Save(); Log.Write(on ? "设置：空闲自动托管 打开" : "设置：空闲自动托管 关闭"); };
             mainWindow.AutoStartChanged += on => { settings.AutoStart = on; settings.Save(); if (!opts.Sim) TryAutoStart(on); };
             mainWindow.Pin = pin;
@@ -165,6 +168,21 @@ namespace CodexAwaySteer
             quotaSource = new QuotaSource(quota.Salt, Settings.Simulating ? () => null : (Func<string>)null); // 模拟时不碰真的程序
             quotaSource.Read += (got, installed) => Ui(() => OnQuota(got, installed));
             mainWindow.Quota = quota;
+            close = new CloseStore(opts.DataDir, Application.ExecutablePath);
+            mainWindow.CloseApps = close.Apps;
+            mainWindow.CloseShown += LookApps;
+            mainWindow.CloseRemoved += path => { var a = close.Apps.Find(x => x.Path == path); close.Remove(path); if (a != null) Log.Write("设置：自动关闭 移除 " + a.Name); };
+            mainWindow.Apps.Picked += picked =>
+            {
+                close.Add(picked);
+                foreach (var a in picked) Log.Write("设置：自动关闭 添加 " + a.Name);
+                mainWindow.CloseChanged();
+            };
+            mainWindow.ListApps += () => System.Threading.ThreadPool.QueueUserWorkItem(x =>
+            {
+                var all = Settings.Simulating ? new System.Collections.Generic.List<RunningApp>() : Procs.Pickable(Application.ExecutablePath);
+                Ui(() => { all.RemoveAll(a => close.Apps.Exists(c => Procs.Same(c.Path, a.Path))); mainWindow.Apps.Apps = all; mainWindow.CloseChanged(); });
+            });
             mainWindow.QuotaWanted += () =>
             {
                 if (settings.Quota == QuotaMode.Off) return;
@@ -227,6 +245,30 @@ namespace CodexAwaySteer
             if (got != null) { quota.Merge(got, DateTime.Now); quota.Save(); }
             mainWindow.QuotaChanged();
             if (lockScreen != null) ShowQuota(lockScreen);
+        }
+
+        // 看看名单里的程序眼下占多少
+        void LookApps()
+        {
+            var apps = close.Apps.ToArray();
+            System.Threading.ThreadPool.QueueUserWorkItem(x =>
+            {
+                var size = new long[apps.Length]; var on = new bool[apps.Length];
+                for (int i = 0; i < apps.Length; i++) { var ps = Procs.At(apps[i].Path); on[i] = ps.Count > 0; foreach (var p in ps) size[i] += p.Bytes; Procs.Free(ps); }
+                Ui(() => { for (int i = 0; i < apps.Length; i++) { apps[i].Running = on[i]; apps[i].Bytes = size[i]; } mainWindow.CloseChanged(); });
+            });
+        }
+
+        // 停手并记下结果，返回通知里要写的几行
+        System.Collections.Generic.List<string> EndClosing(int most)
+        {
+            if (closer == null) return new System.Collections.Generic.List<string>();
+            var items = closer.Stop();
+            closer = null;
+            foreach (var i in items) { var t = CloseText.Result(i); if (t != "") i.App.Last = t; }
+            var lines = CloseText.Lines(items, most);
+            if (lines.Count > 0) close.Save();
+            return lines;
         }
 
         void ShowQuota(LockScreen screen)
@@ -450,12 +492,14 @@ namespace CodexAwaySteer
                 if (target != lockStyle && fadingOut == null && pin.Entry.Length == 0 && pinRelease == null && (Control.MouseButtons & MouseButtons.Left) == 0)
                     SwitchStyle(target);
                 ShowQuota(lockScreen); // 「X 分钟前」和过了恢复时间，不等新数据也要变
-                if (saver) return;
+                CheckSleep(now);
+                if (saver) { SaverState(); return; }
                 // 托管中：刷新心跳，顺手把 Claude/Codex 替你做的选择数显示到面板上
                 AwayState.Write(true, lockStyle, lockedAt);
                 lockScreen.SetDecisions(AwayState.CountText(AwayState.Read(lockedAt)));
                 return;
             }
+            if (CheckSleep(now)) AwayState.Clear();
             if (!settings.IdleAuto) return;
             if ((now - unlockedAt).TotalSeconds < 30) return;
             if (Native.IdleSeconds() >= settings.IdleMinutes * 60) StartAutomatic();
@@ -532,12 +576,34 @@ namespace CodexAwaySteer
             lockStyle = style;
             automaticEntry = automatic;
             quotaSource.Hosting = settings.Quota != QuotaMode.Off;
+            if (settings.AutoClose && close.Apps.Count > 0 && !Settings.Simulating) closer = new Closer(new System.Collections.Generic.List<CloseApp>(close.Apps));
             Log.Write((automatic ? "自动进入" : "手动进入") + (style == LockStyle.Glow ? "蓝光托管" : "暗屏托管") + (saver ? "（只当屏保）" : ""));
             UpdateTray();
-            if (saver) return;
+            if (AwayState.Presence != null) AwayState.Presence.Lock(lockedAt);
+            if (saver) { SaverState(); return; }
             AwayState.Write(true, style, lockedAt);
             if (auto != null) auto.Hosting(true);
             StartWorker();
+        }
+
+        // 只当屏保：对外仍是「没在托管」，只在打开识别睡眠时公布人在不在
+        void SaverState() { if (AwayState.Presence != null) AwayState.Write(false, lockStyle, lockedAt); }
+
+        // 看看是不是睡着了、醒了
+        bool CheckSleep(DateTime now)
+        {
+            var p = AwayState.Presence;
+            if (p == null || !p.Tick(now, settings.SleepFrom, settings.SleepTo, Native.IdleSeconds())) return false;
+            Log.Write(p.Now == Presence.Is.Asleep ? "识别睡眠：睡着了" : "识别睡眠：醒了，这一觉 " + p.LastFrom.Value.ToString("HH:mm") + " 到 " + p.LastTo.Value.ToString("HH:mm"));
+            return true;
+        }
+
+        // 在主窗口里开关了识别睡眠
+        void ApplySleep()
+        {
+            if (settings.Sleep == (AwayState.Presence != null)) return;
+            AwayState.Presence = settings.Sleep ? new Presence(DateTime.Now) : null;
+            AwayState.Clear();
         }
 
         void StartWorker()
@@ -585,8 +651,9 @@ namespace CodexAwaySteer
             pendingWorker = false;
             guard.Locked = false;
             SetThreadExecutionState(ES_CONTINUOUS);
-            AwayState.Clear();
             unlockedAt = DateTime.Now;
+            if (AwayState.Presence != null) AwayState.Presence.Unlock(unlockedAt);
+            AwayState.Clear();
             var ls = lockScreen;
             lockScreen = null;
             automaticEntry = false;
@@ -598,9 +665,11 @@ namespace CodexAwaySteer
             }
             ls.Leave(() => ls.Dispose());
             var mins = (int)Math.Round((DateTime.Now - lockedAt).TotalMinutes);
+            var closed = EndClosing(3);
             if (saver)
             {
-                // 屏保没有要汇报的，不弹气泡
+                // 屏保平时没有要汇报的，不弹气泡；关过程序才说一声
+                if (closed.Count > 0) tray.ShowBalloonTip(6000, "屏保已解除", string.Join("\n", closed), ToolTipIcon.None);
                 Log.Write("解锁（" + why + "），这次屏保 " + mins + " 分钟");
                 summary = "上次屏保：" + lockedAt.ToString("M月d日 HH:mm") + "，共 " + mins + " 分钟";
                 UpdateTray();
@@ -612,6 +681,7 @@ namespace CodexAwaySteer
             string tip = sent > 0 ? "托管期间送出了 " + sent + " 条消息。" : "托管期间没有要送的消息。";
             if (continued > 0) tip += "\n自动继续 " + continued + " 次，恢复 " + recovered + " 次。";
             if (waiting.Count > 0) tip += "\n" + WaitingText() + "。";
+            if (closed.Count > 0) tip += "\n" + string.Join("\n", closed);
             var decisions = AwayState.Read(lockedAt);
             summaryFile = null;
             if (decisions.Count > 0)
@@ -641,9 +711,11 @@ namespace CodexAwaySteer
         void ExitApp()
         {
             Unlock("退出程序");
+            if (AwayState.Presence != null && AwayState.Presence.Open.HasValue) { AwayState.Presence.Finish(); AwayState.Clear(); } // 能点退出，说明人在
             if (worker != null) worker.Stop();
             if (auto != null) auto.Stop();
             quotaSource.Dispose();
+            if (closer != null) closer.Stop();
             trayClicks.Dispose();
             guard.Dispose();
             tray.Visible = false;

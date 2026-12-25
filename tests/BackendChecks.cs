@@ -403,7 +403,7 @@ namespace CodexAwaySteer
                 settings.Mode = AutoMode.Sun; settings.City = "北京"; settings.IdleMinutes = 10;
                 main.Open("托管");
                 Pump(500);
-                tap(mid("nav4"));
+                tap(mid("nav5"));
                 Check(main.PageName == "设置" && main.RectOf("wait").Width == 0, "点侧栏切页，旧页的控件不再能点");
                 tap(mid("nav0"));
                 tap(mid("wait"));
@@ -588,6 +588,8 @@ namespace CodexAwaySteer
             CheckLean();
             ContinueChecks.Run(Path.Combine(dir, "continue"), Check);
             QuotaChecks.Run(Path.Combine(dir, "quota"), Check);
+            CloserChecks.Run(Path.Combine(dir, "close"), Check);
+            PresenceChecks.Run(Path.Combine(dir, "presence"), Check);
             return 0;
         }
     }

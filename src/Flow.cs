@@ -246,6 +246,10 @@ namespace CodexAwaySteer
                         g.DrawArc(p, 3.5f, 3.5f, 17, 17, -90, 285);
                         g.DrawArc(p, 8.5f, 8.5f, 7, 7, -90, 200);
                         break;
+                    case "power":
+                        g.DrawArc(p, 4.5f, 5, 15, 15, -52, 284);
+                        g.DrawLine(p, 12, 3, 12, 11);
+                        break;
                     case "pen":
                         g.DrawLines(p, new[] { new PointF(5, 19), new PointF(6, 14.5f), new PointF(16, 4.5f), new PointF(19.5f, 8), new PointF(9.5f, 18), new PointF(5, 19) });
                         break;

@@ -14,6 +14,8 @@ namespace CodexAwaySteer
     static class AwayState
     {
         static string dir;
+        public static Presence Presence;   // 打开「识别睡眠」时才有；state.json 多写 presence、sleep、lastSleep
+        public static string StateFile { get { return Path.Combine(dir, "state.json"); } }
         public static string Dir { get { return dir; } }
         public static string DecisionsDir { get { return Path.Combine(dir, "decisions"); } }
         public static string SummaryFile { get { return Path.Combine(DecisionsDir, "托管期间的选择.txt"); } }
@@ -32,7 +34,7 @@ namespace CodexAwaySteer
                     ",\"style\":\"" + (style == LockStyle.Dark ? "dark" : "glow") + "\"" +
                     ",\"since\":\"" + since.ToString("s", CultureInfo.InvariantCulture) + "\"" +
                     ",\"heartbeat\":" + Ms(DateTime.UtcNow).ToString(CultureInfo.InvariantCulture) +
-                    ",\"pid\":" + System.Diagnostics.Process.GetCurrentProcess().Id + "}";
+                    ",\"pid\":" + System.Diagnostics.Process.GetCurrentProcess().Id + (Presence != null ? Presence.Json() : "") + "}";
                 var file = Path.Combine(dir, "state.json");
                 var tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 File.WriteAllText(tmp, json, new UTF8Encoding(false));

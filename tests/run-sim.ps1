@@ -1,5 +1,6 @@
 ﻿[CmdletBinding()]
-param([switch]$NoBuild, [switch]$BackendOnly)
+# -Check 给已经编好的检查程序，不再编译也不跑后端检查；-Part 只跑其中一段：windows 主窗口，keys 热键和密码，flow 模拟 Codex
+param([switch]$NoBuild, [switch]$BackendOnly, [string]$Check = '', [ValidateSet('all', 'windows', 'keys', 'flow')][string]$Part = 'all')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -7,10 +8,13 @@ $tag = [Guid]::NewGuid().ToString('N')
 $dir = Join-Path $PSScriptRoot "out\$tag"
 [void][IO.Directory]::CreateDirectory($dir)
 Write-Host "测试目录：$dir"
-if (!$NoBuild) { & (Join-Path $root 'build.ps1') }
+if (!$NoBuild -and !$Check) { & (Join-Path $root 'build.ps1') }
 $exe = Join-Path $root 'bin\CodexAwaySteer.exe'
 if (!(Test-Path -LiteralPath $exe)) { throw '找不到托管程序' }
 
+if ($Check) {
+    $check = (Resolve-Path -LiteralPath $Check).Path
+} else {
 $fx = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $check = Join-Path $dir 'BackendChecks.exe'
 # 与 build.ps1 使用同一组源码，覆盖 Sun、Ui、MenuWindow、MainWindow 和 TrayApp。
@@ -18,7 +22,7 @@ $inputs = (Get-ChildItem -LiteralPath (Join-Path $root 'src') -Filter '*.cs' -Fi
 & (Join-Path $fx 'csc.exe') /nologo /platform:x64 /langversion:5 /nowarn:0108 /main:CodexAwaySteer.BackendChecks /codepage:65001 "/out:$check" `
     /r:System.Windows.Forms.dll /r:System.Runtime.Serialization.dll /r:System.Web.Extensions.dll `
     "/r:$fx\WPF\UIAutomationClient.dll" "/r:$fx\WPF\UIAutomationTypes.dll" "/r:$fx\WPF\WindowsBase.dll" `
-    /r:System.Drawing.dll (Join-Path $PSScriptRoot 'BackendChecks.cs') (Join-Path $PSScriptRoot 'HotkeyChecks.cs') (Join-Path $PSScriptRoot 'ContinueChecks.cs') (Join-Path $PSScriptRoot 'QuotaChecks.cs') @inputs
+    /r:System.Drawing.dll (Join-Path $PSScriptRoot 'BackendChecks.cs') (Join-Path $PSScriptRoot 'HotkeyChecks.cs') (Join-Path $PSScriptRoot 'ContinueChecks.cs') (Join-Path $PSScriptRoot 'QuotaChecks.cs') (Join-Path $PSScriptRoot 'CloserChecks.cs') (Join-Path $PSScriptRoot 'PresenceChecks.cs') @inputs
 if ($LASTEXITCODE -ne 0) { throw '后端检查程序编译失败' }
 & python -I (Join-Path $PSScriptRoot 'continue_fixture.py') (Join-Path $dir 'unit\continue')
 if ($LASTEXITCODE -ne 0) { throw '自动继续合成库创建失败' }
@@ -26,7 +30,10 @@ if ($LASTEXITCODE -ne 0) { throw '自动继续合成库创建失败' }
 if ($LASTEXITCODE -ne 0) { throw "后端检查失败：$LASTEXITCODE" }
 & python -I (Join-Path $PSScriptRoot 'hook_checks.py')
 if ($LASTEXITCODE -ne 0) { throw "托管联动钩子检查失败：$LASTEXITCODE" }
+& python -I (Join-Path $PSScriptRoot 'presence_checks.py')
+if ($LASTEXITCODE -ne 0) { throw "等待脚本检查失败：$LASTEXITCODE" }
 if ($BackendOnly) { return }
+}
 
 # 不让模拟热键解开真实托管。启动热键测试、打开模拟托管和发解锁键前分别核对。
 function Test-Hosting {
@@ -36,14 +43,20 @@ function Test-Hosting {
     return $state.hosting -eq $true
 }
 if (Test-Hosting) { Write-Host 'SKIP 正在托管，只执行后端检查'; return }
-& $check --windows (Join-Path $dir 'windows')
-if ($LASTEXITCODE -ne 0) { throw "真实窗口检查失败：$LASTEXITCODE" }
+if ($Part -in 'all', 'windows') {
+    & $check --windows (Join-Path $dir 'windows')
+    if ($LASTEXITCODE -ne 0) { throw "真实窗口检查失败：$LASTEXITCODE" }
+    if ($Part -eq 'windows') { return }
+}
+if ($Part -in 'all', 'keys') {
 if (Test-Hosting) { Write-Host 'SKIP 正在托管，不运行热键和模拟窗口检查'; return }
 & $check --keys
 if ($LASTEXITCODE -ne 0) { throw "热键测试失败：$LASTEXITCODE" }
 if (Test-Hosting) { Write-Host 'SKIP 正在托管，不运行密码解锁检查'; return }
 & $check --pin $exe (Join-Path $dir 'pin')
 if ($LASTEXITCODE -ne 0) { throw "密码解锁测试失败：$LASTEXITCODE" }
+if ($Part -eq 'keys') { return }
+}
 
 $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
             "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",

@@ -38,15 +38,16 @@ namespace CodexAwaySteer
         public string Summary = "";
         public string Warning = "";
 
-        internal static readonly string[] Pages = { "托管", "自动继续", "额度", "记录", "设置" };
+        internal static readonly string[] Pages = { "托管", "自动继续", "额度", "自动关闭", "记录", "设置" };
         static readonly string[] Subs = {
             "锁定键盘和鼠标，排队的消息照常发送",
             "Codex 因服务繁忙停住时，自动发送「继续」",
             "托管时显示各账号的已用额度和恢复时间",
+            "离开后关掉用不上的程序，把内存空出来",
             "仅保存时间、对话名和结果，保留 7 天",
             "启动、解锁和版本信息" };
-        static readonly string[] NavIcons = { "home", "again", "gauge", "list", "gear" };
-        internal const int QuotaPage = 2, LogPage = 3;
+        static readonly string[] NavIcons = { "home", "again", "gauge", "power", "list", "gear" };
+        internal const int QuotaPage = 2, ClosePage = 3, LogPage = 4;
         static readonly string[] QuotaNames = { "关闭", "文字", "圆环", "解锁面板" };
         static readonly string[] QuotaNotes = {
             "托管时不显示额度",
@@ -65,6 +66,15 @@ namespace CodexAwaySteer
 
         readonly Kit kit = new Kit();
         readonly PinSheet sheet = new PinSheet();
+        readonly AppSheet apps = new AppSheet();
+        public List<CloseApp> CloseApps = new List<CloseApp>();
+        public event Action ListApps;       // 点了「添加程序」：读正在运行的程序
+        public event Action<string> CloseRemoved;
+        float sleepKnob, closeKnob, closeScroll, closeTo, closeMax;
+        internal AppSheet Apps { get { return apps; } }
+        public event Action CloseShown;     // 打开自动关闭页：看看各程序眼下的占用
+        public void CloseChanged() { if (Visible && page == ClosePage) Kick(); }
+        void WantClose() { var h = CloseShown; if (h != null) h(); }
         readonly Picker picker = new Picker();
         readonly HudGuide guide = new HudGuide();
         bool hudInstalled;
@@ -192,6 +202,7 @@ namespace CodexAwaySteer
                 Settle();
                 if (page == LogPage) LoadLog();
                 if (page == QuotaPage) WantQuota();
+                if (page == ClosePage) WantClose();
                 vis = 0;
                 Show();
                 Render();
@@ -206,6 +217,8 @@ namespace CodexAwaySteer
         void Settle()
         {
             idleKnob = IdleAuto ? 1 : 0; autoKnob = AutoStart ? 1 : 0; contKnob = ContOn ? 1 : 0; saverKnob = SaverOn ? 1 : 0; pinKnob = PinOn ? 1 : 0; recT = Recording != null ? 1 : 0;
+            closeKnob = Cfg != null && Cfg.AutoClose ? 1 : 0;
+            sleepKnob = Cfg != null && Cfg.Sleep ? 1 : 0;
             watchKnobs.Clear(); swaps.Reset(); quotaKnobs.Clear(); quotaY.Clear();
             int qm = Cfg != null ? (int)Cfg.Quota : 0;
             qseg.Snap(qm * SegW, (qm + 1) * SegW);
@@ -266,6 +279,7 @@ namespace CodexAwaySteer
             page = i;
             pageT = 0;
             if (i == QuotaPage) { quotaScroll = quotaTo = 0; quotaY.Clear(); WantQuota(); }
+            if (i == ClosePage) { closeScroll = closeTo = 0; WantClose(); }
             if (i == LogPage) { logScroll = logTo = 0; LoadLog(); }
             Kick();
         }
@@ -275,7 +289,7 @@ namespace CodexAwaySteer
         void Fire(string key)
         {
             if (after != null) { after.Dispose(); after = null; } // 淡化途中点了东西，新内容要重画
-            if (sheet.Click(key) || picker.Click(key) || guide.Click(key)) { Kick(); return; }
+            if (sheet.Click(key) || apps.Click(key) || picker.Click(key) || guide.Click(key)) { Kick(); return; }
             if (key.StartsWith("nav")) { GoPage(key[3] - '0'); return; }
             if (key.StartsWith("seg"))
             {
@@ -288,6 +302,11 @@ namespace CodexAwaySteer
                 int m = key[4] - '0';
                 if (Cfg != null && (int)Cfg.Quota != m) { Cfg.Quota = (QuotaMode)m; Changed("设置：显示额度改为「" + QuotaNames[m] + "」"); WantQuota(); }
                 return;
+            }
+            if (key.StartsWith("c:"))
+            {
+                var h = CloseRemoved; if (h != null) h(key.Substring(2));
+                Kick(); return;
             }
             if (key.StartsWith("q:")) { QuotaClick(key[2], key.Substring(4)); return; }
             if (key.StartsWith("w:"))
@@ -314,6 +333,11 @@ namespace CodexAwaySteer
                         var h = RecordKey; if (h != null) h(slot);
                     }
                     break;
+                case "close:on": Cfg.AutoClose = !Cfg.AutoClose; Changed("设置：托管后自动关闭 " + (Cfg.AutoClose ? "打开" : "关闭")); break;
+                case "sleep": Cfg.Sleep = !Cfg.Sleep; Changed("设置：识别睡眠 " + (Cfg.Sleep ? "打开" : "关闭")); break;
+                case "sleepA": Pick(key, Clock, null, ClockIndex(Cfg.SleepFrom), 6, 60, i => { Cfg.SleepFrom = i * 30; Changed("设置：睡眠时段从 " + Clock[i] + " 开始"); }); break;
+                case "sleepB": Pick(key, Clock, null, ClockIndex(Cfg.SleepTo), 6, 60, i => { Cfg.SleepTo = i * 30; Changed("设置：睡眠时段到 " + Clock[i] + " 结束"); }); break;
+                case "close:add": apps.Start(); { var h = ListApps; if (h != null) h(); } break;
                 case "toCont": GoPage(1); break;
                 case "guide": guide.Show(); break;
                 case "idle": IdleAuto = !IdleAuto; { var h = IdleAutoChanged; if (h != null) h(IdleAuto); } break;
@@ -367,9 +391,11 @@ namespace CodexAwaySteer
 
         void Wheel(Point p, int delta)
         {
+            if (apps.Open) { apps.Wheel(delta, s); Kick(); return; }
             if (picker.Open || sheet.Open || guide.Open || !listBox.Contains(p)) return;
             if (page == 1) watchTo = Math.Max(0, Math.Min(watchMax, watchTo - delta / 120f * RowH * s));
             if (page == QuotaPage) quotaTo = Math.Max(0, Math.Min(quotaMax, quotaTo - delta / 120f * RowQ * s));
+            if (page == ClosePage) closeTo = Math.Max(0, Math.Min(closeMax, closeTo - delta / 120f * RowQ * s));
             if (page == LogPage) logTo = Math.Max(0, Math.Min(logMax, logTo - delta / 120f * 3 * 24 * s));
             Kick();
         }
@@ -422,7 +448,7 @@ namespace CodexAwaySteer
         // 推进所有过渡；返回 true 表示还在动
         bool Advance(float dt)
         {
-            bool moving = kit.Step(dt) | swaps.Step(dt) | picker.Step(dt) | sheet.Step(dt) | guide.Step(dt);
+            bool moving = kit.Step(dt) | swaps.Step(dt) | picker.Step(dt) | sheet.Step(dt) | apps.Step(dt) | guide.Step(dt);
             Action<float, float, float, Action<float>> to = (v, t, sec, set) => { float nv = Kit.Toward(v, t, dt / sec); if (nv != v) { moving = true; set(nv); } };
             to(vis, leaving ? 0 : 1, leaving ? 0.12f : 0.18f, v => vis = v);
             to(pageT, 1, 0.2f, v => pageT = v);
@@ -461,6 +487,9 @@ namespace CodexAwaySteer
                     float goal = i * RowQ;
                     if (quotaY.TryGetValue(a.Key, out v) && Glide(ref v, ref goal, float.MaxValue, dt)) { quotaY[a.Key] = v; moving = true; }
                 }
+            to(sleepKnob, Cfg != null && Cfg.Sleep ? 1 : 0, 0.2f, v => sleepKnob = v);
+            to(closeKnob, Cfg != null && Cfg.AutoClose ? 1 : 0, 0.2f, v => closeKnob = v);
+            moving |= Glide(ref closeScroll, ref closeTo, closeMax, dt);
             moving |= Glide(ref quotaScroll, ref quotaTo, quotaMax, dt);
             moving |= Glide(ref logScroll, ref logTo, logMax, dt) | Glide(ref watchScroll, ref watchTo, watchMax, dt);
             return moving || Recording != null; // 录制中键帽边框在呼吸
@@ -660,7 +689,7 @@ namespace CodexAwaySteer
                 Icons.Paint(g, i == 0 ? "min" : "close", new RectangleF(r.Left + 8 * s, r.Top + 8 * s, 12 * s, 12 * s), Draw.Mix(T.Sub, i == 0 ? T.Text : Color.White, a), 1.1f);
             }
             using (var body = F(13)) picker.Paint(g, kit, win, body);
-            using (var shape = Draw.Smooth(win, 24 * s)) { sheet.Paint(g, kit, win, shape); guide.Paint(g, kit, win, shape, hudInstalled); }
+            using (var shape = Draw.Smooth(win, 24 * s)) { sheet.Paint(g, kit, win, shape); apps.Paint(g, kit, win, shape); guide.Paint(g, kit, win, shape, hudInstalled); }
         }
 
         static void Faded(Graphics g, Bitmap bmp, Rectangle at, float a, float dy)
@@ -748,7 +777,8 @@ namespace CodexAwaySteer
                     case 1: PageContinue(g, x0, x1, y, bottom, body, small); break;
                     case QuotaPage: PageQuota(g, x0, x1, y, bottom, body, small); break;
                     case LogPage: PageLog(g, x0, x1, y, bottom, body, bold, small); break;
-                    case 4: PageSettings(g, x0, x1, y, body, small); break;
+                    case ClosePage: PageClose(g, x0, x1, y, bottom, body, small); break;
+                    case 5: PageSettings(g, x0, x1, y, body, small); break;
                 }
             }
         }
@@ -1156,6 +1186,67 @@ namespace CodexAwaySteer
             Draw.Text(g, "托管时每分钟读取一次，不会切换账号，也不保存邮箱", small, T.Sub, new RectangleF(x0 + 4 * s, box.Bottom + 9 * s, x1 - x0 - 8 * s, 18 * s), StringAlignment.Near);
         }
 
+        void PageClose(Graphics g, float x0, float x1, float y, float bottom, Font body, Font small)
+        {
+            var T = kit.T;
+            if (Cfg == null) return;
+            bool on = Cfg.AutoClose;
+            Card(g, new RectangleF(x0, y, x1 - x0, RowH2 * s));
+            Toggle(g, "close:on", Row(g, x0, x1, y, RowH2, "托管后自动关闭", "托管满 10 分钟后，关闭下面闲着的程序，正在忙的不关", false, body, small), closeKnob);
+            y += RowH2 * s + 13 * s;
+            int n = CloseApps.Count;
+            Draw.Text(g, "程序", small, T.Sub, new RectangleF(x0 + 4 * s, y, 200 * s, 28 * s), StringAlignment.Near);
+            Pill(g, "close:add", new RectangleF(x1 - 92 * s, y, 92 * s, 28 * s), "添加程序", small, true, true, true);
+            y += 37 * s;
+            float rh = RowQ * s, foot = 27 * s;
+            var box = new RectangleF(x0, y, x1 - x0, n == 0 ? 96 * s : Math.Min(bottom - y - foot, n * rh));
+            listBox = box;
+            Card(g, box);
+            if (n == 0) Draw.Text(g, "还没有添加程序", body, T.Sub, box, StringAlignment.Center);
+            else
+            {
+                closeMax = Math.Max(0, n * rh - box.Height);
+                closeScroll = Math.Min(closeScroll, closeMax);
+                var state = g.Save();
+                using (var clip = Draw.Round(box, 14 * s)) g.SetClip(clip, CombineMode.Intersect);
+                for (int i = 0; i < n; i++)
+                {
+                    var a = CloseApps[i];
+                    float ry = box.Top + i * rh - closeScroll;
+                    if (ry + rh <= box.Top || ry >= box.Bottom) continue;
+                    var r = new RectangleF(x0 + 14 * s, ry, x1 - x0 - 28 * s, rh);
+                    if (i > 0) using (var pen = new Pen(T.Divider, 1)) g.DrawLine(pen, r.Left, (int)ry + 0.5f, r.Right, (int)ry + 0.5f);
+                    kit.DimK = 0.6f + 0.4f * Draw.Ease(closeKnob);
+                    if (a.Icon != null) g.DrawImage(a.Icon, new RectangleF(r.Left, r.Top + 14 * s, 26 * s, 26 * s));
+                    float tx = r.Left + 38 * s, right = r.Right - 40 * s;
+                    float nw = Math.Min(260 * s, Draw.Measure(g, a.Name, body) + 3 * s);
+                    Draw.Text(g, a.Name, body, kit.Dm(T.Text), new RectangleF(tx, r.Top + 7 * s, nw, 20 * s), StringAlignment.Near);
+                    if (a.HasCheck)
+                    {
+                        float tw = Draw.Measure(g, a.Note, small) + 14 * s;
+                        var tr = new RectangleF(tx + nw + 7 * s, r.Top + 7 * s, tw, 20 * s);
+                        Draw.Fill(g, tr, 6 * s, kit.Dm(Draw.Alpha(T.Accent, T.Dark ? 0.18f : 0.12f)));
+                        Draw.Text(g, a.Note, small, kit.Dm(T.Dark ? Draw.Mix(T.Accent, Color.White, 0.25f) : T.Accent), tr, StringAlignment.Center);
+                    }
+                    string st = a.Running ? "占用 " + CloseText.Size(a.Bytes) : "没有运行";
+                    float sw = Draw.Measure(g, st, small) + 3 * s;
+                    Dot(g, right - sw - 14 * s, r.Top + 17 * s, a.Running ? T.Good : T.Sub);
+                    Draw.Text(g, st, small, kit.Dm(T.Sub), new RectangleF(right - sw, r.Top + 7 * s, sw, 20 * s), StringAlignment.Far);
+                    Draw.Text(g, a.Last != "" ? a.Last : a.Path, small, kit.Dm(T.Sub), new RectangleF(tx, r.Top + 28 * s, right - tx, 18 * s), StringAlignment.Near);
+                    var bi = kit["c:" + a.Path];
+                    var br = new RectangleF(r.Right - 24 * s, r.Top + (rh - 28 * s) / 2, 28 * s, 28 * s);
+                    kit.Place(bi, RectangleF.Intersect(br, box));
+                    float hv = Math.Max(bi.HoverT, bi.DownT);
+                    if (hv > 0) Draw.Fill(g, br, 14 * s, Draw.Alpha(Draw.Mix(T.CardHover, T.CardDown, bi.DownT), hv));
+                    Icons.Paint(g, "close", RectangleF.Inflate(br, -9 * s, -9 * s), kit.Dm(Draw.Mix(T.Sub, T.Text, hv)), 1.3f);
+                }
+                kit.DimK = 1;
+                g.Restore(state);
+                Bar(g, box, closeScroll, closeMax);
+            }
+            Draw.Text(g, "先正常关闭窗口；如果弹出保存提示，就留着不关", small, T.Sub, new RectangleF(x0 + 4 * s, box.Bottom + 9 * s, x1 - x0 - 8 * s, 18 * s), StringAlignment.Near);
+        }
+
         void PageLog(Graphics g, float x0, float x1, float y, float bottom, Font body, Font bold, Font small)
         {
             var T = kit.T;
@@ -1220,7 +1311,8 @@ namespace CodexAwaySteer
         {
             var T = kit.T;
             float pk = Draw.Ease(pinKnob), more = (RowH2 + RowH) * s;
-            var card = new RectangleF(x0, y, x1 - x0, RowH2 * 2 * s + more * pk);
+            float zk = Draw.Ease(sleepKnob), zz = RowH * 2 * s;
+            var card = new RectangleF(x0, y, x1 - x0, RowH2 * 3 * s + more * pk + zz * zk);
             Card(g, card);
             string start = IdleAuto && Cfg != null ? "启动后留在托盘，空闲 " + Cfg.IdleMinutes + " 分钟会自动托管" : "启动后留在托盘，不会自动开始托管";
             Toggle(g, "auto", Row(g, x0, x1, y, RowH2, "开机时启动", start, false, body, small), autoKnob);
@@ -1235,6 +1327,19 @@ namespace CodexAwaySteer
                 Select(g, "grace", Row(g, x0, x1, y, RowH2, "免密时间", "刚开始托管时，不用密码即可解锁", true, body, small), GraceText(Cfg != null ? Cfg.PinGrace : 10), body, PinOn);
                 var cr = Row(g, x0, x1, y + RowH2 * s, RowH, "修改密码", null, true, body, small);
                 Pill(g, "pinChange", new RectangleF(cr.Right - 62 * s, cr.Top + 8 * s, 62 * s, 30 * s), "修改", body, false, PinOn);
+                kit.DimK = 1;
+                g.Restore(st);
+            }
+            y += more * pk;
+            Toggle(g, "sleep", Row(g, x0, x1, y, RowH2, "识别睡眠", "这段时间里托管满 10 分钟算睡着，供其他工具读取", true, body, small), sleepKnob);
+            y += RowH2 * s;
+            if (zk > 0 && Cfg != null)
+            {
+                var st = g.Save();
+                g.SetClip(new RectangleF(x0, y, x1 - x0, zz * zk), CombineMode.Intersect);
+                kit.DimK = zk;
+                Select(g, "sleepA", Row(g, x0, x1, y, RowH, "开始时间", null, true, body, small), AutoStyle.Hm(Cfg.SleepFrom), body, Cfg.Sleep);
+                Select(g, "sleepB", Row(g, x0, x1, y + RowH * s, RowH, "结束时间", null, true, body, small), AutoStyle.Hm(Cfg.SleepTo), body, Cfg.Sleep);
                 kit.DimK = 1;
                 g.Restore(st);
             }

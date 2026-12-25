@@ -11,6 +11,7 @@ namespace CodexAwaySteer
     {
         public bool AutoContinue = false;
         public bool SaverOnly;                       // 只当屏保：照常锁屏和调暗，Codex 那一套全停；各项原来的设置不动，关掉就恢复
+        public bool AutoClose;                       // 托管后自动关闭名单里闲着的程序
         public QuotaMode Quota = QuotaMode.Off;      // 托管时显示各账号的已用额度
         public List<string> WatchSkip = new List<string>();
         public bool IdleAuto = true;
@@ -18,6 +19,8 @@ namespace CodexAwaySteer
         public bool HudTip;                          // 「配合 Agent HUD 使用」自动弹过没有
         public int IdleMinutes = 10;                 // 5 / 10 / 20 / 30
         public AutoMode Mode = AutoMode.Schedule;    // 自动托管用哪种
+        public bool Sleep;                       // 识别睡眠：这段时间里托管满 10 分钟算睡着
+        public int SleepFrom = 23 * 60, SleepTo = 8 * 60 + 30;
         public int DarkFrom = 23 * 60, DarkTo = 7 * 60; // 固定时间：暗屏时段（一天里的分钟数）
         public string City = "北京";                 // 日出日落：城市
         public int SunDelay = 0;                     // 日出日落：日落后推迟多少分钟才变暗
@@ -87,6 +90,10 @@ namespace CodexAwaySteer
                     case "DARKTO": s.DarkTo = Minutes(value, 1439, 7 * 60); continue;
                     case "SUNDELAY": s.SunDelay = Minutes(value, 180, 0); continue;
                     case "CITY": s.City = Sun.Cities[Sun.IndexOf(value)].Name; continue;
+                    case "SLEEP": s.Sleep = value.Equals("True", StringComparison.OrdinalIgnoreCase); continue;
+                    case "SLEEPFROM": s.SleepFrom = Minutes(value, 1439, 23 * 60); continue;
+                    case "SLEEPTO": s.SleepTo = Minutes(value, 1439, 8 * 60 + 30); continue;
+                    case "AUTOCLOSE": s.AutoClose = value.Equals("True", StringComparison.OrdinalIgnoreCase); continue;
                     case "QUOTA":
                         QuotaMode q;
                         s.Quota = Enum.TryParse(value, true, out q) && q.ToString().Equals(value, StringComparison.OrdinalIgnoreCase) && Enum.IsDefined(typeof(QuotaMode), q) ? q : QuotaMode.Off;
@@ -116,7 +123,7 @@ namespace CodexAwaySteer
             try
             {
                 File.WriteAllText(tmp, "IdleAuto=" + IdleAuto + "\r\nAutoStart=" + AutoStart +
-                    "\r\nHudTip=" + HudTip + "\r\nSaverOnly=" + SaverOnly + "\r\nQuota=" + Quota + "\r\nAutoContinue=" + AutoContinue + "\r\nWatchSkip=" + string.Join(",", WatchSkip) +
+                    "\r\nHudTip=" + HudTip + "\r\nSaverOnly=" + SaverOnly + "\r\nAutoClose=" + AutoClose + "\r\nSleep=" + Sleep + "\r\nSleepFrom=" + SleepFrom + "\r\nSleepTo=" + SleepTo + "\r\nQuota=" + Quota + "\r\nAutoContinue=" + AutoContinue + "\r\nWatchSkip=" + string.Join(",", WatchSkip) +
                     "\r\nGlowKey=" + GlowKey.Serialize() + "\r\nDarkKey=" + DarkKey.Serialize() +
                     "\r\nPinGrace=" + PinGrace + "\r\nIdleMinutes=" + IdleMinutes + "\r\nAutoMode=" + Mode + "\r\nDarkFrom=" + DarkFrom + "\r\nDarkTo=" + DarkTo +
                     "\r\nCity=" + City + "\r\nSunDelay=" + SunDelay + "\r\n",
