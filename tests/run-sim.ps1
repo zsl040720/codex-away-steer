@@ -18,7 +18,7 @@ $inputs = (Get-ChildItem -LiteralPath (Join-Path $root 'src') -Filter '*.cs' -Fi
 & (Join-Path $fx 'csc.exe') /nologo /platform:x64 /langversion:5 /nowarn:0108 /main:CodexAwaySteer.BackendChecks /codepage:65001 "/out:$check" `
     /r:System.Windows.Forms.dll /r:System.Runtime.Serialization.dll /r:System.Web.Extensions.dll `
     "/r:$fx\WPF\UIAutomationClient.dll" "/r:$fx\WPF\UIAutomationTypes.dll" "/r:$fx\WPF\WindowsBase.dll" `
-    /r:System.Drawing.dll (Join-Path $PSScriptRoot 'BackendChecks.cs') (Join-Path $PSScriptRoot 'HotkeyChecks.cs') (Join-Path $PSScriptRoot 'ContinueChecks.cs') @inputs
+    /r:System.Drawing.dll (Join-Path $PSScriptRoot 'BackendChecks.cs') (Join-Path $PSScriptRoot 'HotkeyChecks.cs') (Join-Path $PSScriptRoot 'ContinueChecks.cs') (Join-Path $PSScriptRoot 'QuotaChecks.cs') @inputs
 if ($LASTEXITCODE -ne 0) { throw '后端检查程序编译失败' }
 & python -I (Join-Path $PSScriptRoot 'continue_fixture.py') (Join-Path $dir 'unit\continue')
 if ($LASTEXITCODE -ne 0) { throw '自动继续合成库创建失败' }

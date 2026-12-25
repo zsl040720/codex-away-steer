@@ -139,7 +139,7 @@ namespace CodexAwaySteer
             throw new EndOfStreamException("app-server 提前退出");
         }
 
-        static string FindCodex()
+        internal static string FindCodex()
         {
             var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenAI", "Codex", "bin");
             if (!Directory.Exists(root)) return null;

@@ -13,8 +13,9 @@ namespace CodexAwaySteer
     class Catcher : Form
     {
         public string QuietText; // 暗屏时屏幕中间那行很暗的小字（只在主屏）
-        public PointF QuietOffset; // 每隔几分钟换个位置，防 OLED 烙印（相对屏幕宽高的比例）
+        public PointF QuietOffset; // 每隔几分钟换个位置，防烧屏（相对屏幕宽高的比例）
         public float Scale = 1;
+        public bool QuietHidden;
 
         // 空光标：只用在自己的盖层上，不改系统光标；程序没了，盖层跟着没，指针自然恢复。
         [DllImport("user32.dll")] static extern IntPtr CreateCursor(IntPtr inst, int hotX, int hotY, int w, int h, byte[] and, byte[] xor);
@@ -58,7 +59,7 @@ namespace CodexAwaySteer
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            if (string.IsNullOrEmpty(QuietText)) return;
+            if (string.IsNullOrEmpty(QuietText) || QuietHidden) return;
             var g = e.Graphics;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             using (var f = new Font("Microsoft YaHei UI", 11f * Scale, FontStyle.Regular, GraphicsUnit.Pixel))
@@ -265,7 +266,13 @@ namespace CodexAwaySteer
         readonly PinGate pin;
         readonly Kit kit = new Kit();
         readonly float[] fill = new float[PinGate.MaxLen];
-        readonly float cardTop, lift;  // 卡片在窗口里的位置；展开小键盘时往上让多少，免得出屏幕
+        float cardTop, lift;           // 卡片在窗口里的位置；展开小键盘时往上让多少，免得出屏幕
+        // 额度：有的话卡片变宽、整张居中；展开小键盘时让出位置
+        List<QuotaView> quota = new List<QuotaView>();
+        QuotaDraw.Block block;
+        string quotaSig = "", updated = "";
+        float quotaH;                  // 这一块眼下多高（逻辑像素），内容变了慢慢变过去
+        readonly Rectangle screenRect;
         float shake, pinT, padT;       // 输错抖动、换成密码、小键盘展开
         bool pad, wrong;               // 小键盘开着没有（默认收起，用键盘敲）
         int slots;
@@ -275,19 +282,14 @@ namespace CodexAwaySteer
         bool PinMode { get { return pin.Enabled && (pin.Entry.Length > 0 || (pin.Required && !pressing && !done)); } }
         DateTime lastTick = DateTime.Now;
 
-        public UnlockPanel(Screen screen, LockStyle style, PinGate pin) : base(false, true)
+        public UnlockPanel(Rectangle screen, float scale, LockStyle style, PinGate pin) : base(false, true)
         {
             Style = style;
             this.pin = pin;
             theme = Theme.Menu(style == LockStyle.Dark || !Native.AppsLight());
-            s = ScaleAt(new Point(screen.Bounds.Left + screen.Bounds.Width / 2, screen.Bounds.Top + screen.Bounds.Height / 2));
-            var b = screen.Bounds;
-            int w = (int)(380 * s) + Margin * 2;
-            float top = b.Height * 0.62f - BaseH * s / 2, padH = pin.Enabled ? PadH * s : 0;
-            lift = Math.Max(0, top + BaseH * s + padH + 20 * s - b.Height);
-            cardTop = Margin + lift;
-            int h = (int)(BaseH * s + padH + lift) + Margin * 2;
-            Bounds = new Rectangle(b.Left + (b.Width - w) / 2, b.Top + (int)(top - lift) - Margin, w, h);
+            s = scale;
+            screenRect = screen;
+            Arrange();
             slots = Math.Max(PinGate.MinLen, pin.Len);
             pinT = PinMode ? 1 : 0;
             kit.S = s;
@@ -310,6 +312,50 @@ namespace CodexAwaySteer
             };
             MouseUp += (o, e) => { pressing = false; Capture = false; if (e.Button == MouseButtons.Left) kit.Mouse(e.Location, false, true); Kick(); };
         }
+
+        // 按有没有额度、有没有密码算窗口大小；卡片在里面怎么放看 CardRect
+        void Arrange()
+        {
+            var b = screenRect;
+            float padH = pin.Enabled ? PadH * s : 0;
+            if (quota.Count == 0 && quotaH <= 0)
+            {
+                int w = (int)(380 * s) + Margin * 2;
+                float top = b.Height * 0.62f - BaseH * s / 2;
+                lift = Math.Max(0, top + BaseH * s + padH + 20 * s - b.Height);
+                cardTop = Margin + lift;
+                int h = (int)(BaseH * s + padH + lift) + Margin * 2;
+                Bounds = new Rectangle(b.Left + (b.Width - w) / 2, b.Top + (int)(top - lift) - Margin, w, h);
+                return;
+            }
+            int qw = (int)((block.W + 44) * s) + Margin * 2;
+            int qh = (int)(BaseH * s + Math.Max(padH, Math.Max(quotaH, block.H > 0 ? block.H + 14 : 0) * s)) + Margin * 2;
+            Bounds = new Rectangle(b.Left + (b.Width - qw) / 2, b.Top + (b.Height - qh) / 2, qw, qh);
+        }
+
+        RectangleF CardRect(float pe)
+        {
+            if (quotaH <= 0) return new RectangleF(Margin, cardTop - lift * pe, Width - Margin * 2, (BaseH + PadH * pe) * s);
+            float h = (BaseH + quotaH * (1 - pe) + PadH * pe) * s;
+            return new RectangleF(Margin, (Height - h) / 2, Width - Margin * 2, h);
+        }
+
+        public void SetQuota(List<QuotaView> views, string updatedText)
+        {
+            string sig = QuotaText.Signature(views);
+            if (sig == quotaSig && updatedText == updated) return;
+            quotaSig = sig; updated = updatedText;
+            quota = views;
+            var was = block;
+            block = QuotaDraw.Measure(views, screenRect.Width / s * 0.92f - 44, screenRect.Height / s * 0.94f - BaseH - 14);
+            if (views.Count == 0) block.W = was.W; // 收起途中宽度先不变
+            if (!Visible01) { quotaH = QuotaTo; if (quotaH <= 0) block = new QuotaDraw.Block(); }
+            Arrange();
+            if (Visible01) Kick(); // 收着的时候不用画，弹出来时会画
+        }
+        float QuotaTo { get { return quota.Count == 0 ? 0 : block.H + 14; } }
+
+        internal void PreviewQuota(bool dark, float padOpen) { theme = Theme.Menu(dark); shown = target = 1; pad = padOpen > 0; padT = padOpen; pinT = pad ? 1 : pinT; Render(); }
 
         internal void Preview(bool dark, float h, bool press, float hov)
         {
@@ -368,6 +414,13 @@ namespace CodexAwaySteer
             float pm = Kit.Toward(pinT, PinMode || (done && pinT > 0.5f) ? 1 : 0, dt / 0.2f), pd = Kit.Toward(padT, pad && pinT > 0 ? 1 : 0, dt / 0.2f);
             if (pm != pinT || pd != padT) { pinT = pm; padT = pd; moving = true; }
             moving |= kit.Step(dt);
+            if (quotaH != QuotaTo)
+            {
+                quotaH = Kit.Toward(quotaH, QuotaTo, dt / 0.2f * Math.Max(60, Math.Abs(QuotaTo - quotaH)));
+                if (quotaH <= 0) block = new QuotaDraw.Block();
+                Arrange();
+                moving = true;
+            }
             moving |= PinUi.Step(fill, done ? slots : pin.Entry.Length, ref shake, dt);
             if (pressing && !done)
             {
@@ -399,7 +452,7 @@ namespace CodexAwaySteer
                 g.TranslateTransform(0, (1 - e) * 10 * s);
                 kit.T = theme; kit.Rise = (1 - e) * 10 * s; kit.BeginFrame();
                 float pe = Draw.Ease(padT), me = Draw.Ease(pinT);
-                var card = new RectangleF(Margin, cardTop - lift * pe, w - Margin * 2, (BaseH + PadH * pe) * s);
+                var card = CardRect(pe);
                 float rad = 18 * s;
                 Draw.Shadow(g, card, rad, 22 * s, theme.Dark ? 0.55f : 0.22f, 6 * s);
                 Draw.Fill(g, card, rad, theme.Panel);
@@ -429,7 +482,16 @@ namespace CodexAwaySteer
                     Draw.Text(g, line2, small, c2, row2, StringAlignment.Near);
 
                     // 按住解锁
-                    button = new RectangleF(card.Left + padX, row2.Bottom + 16 * s, card.Width - padX * 2, 46 * s);
+                    float qh = quotaH * (1 - pe) * s;
+                    if (qh > 1 && quota.Count > 0)
+                    {
+                        var qr = new RectangleF(card.Left + padX, row2.Bottom + 14 * s, card.Width - padX * 2, qh);
+                        var st = g.Save();
+                        g.SetClip(qr, CombineMode.Intersect);
+                        QuotaDraw.Panel(g, quota, block, updated, qr, theme, s, Math.Max(0, 1 - pe * 2));
+                        g.Restore(st);
+                    }
+                    button = new RectangleF(card.Left + padX, row2.Bottom + 16 * s + qh, card.Width - padX * 2, 46 * s);
                     var bAbs = button; bAbs.Offset(0, (1 - e) * 10 * s); button = bAbs; // 命中区跟着位移
                     var b = new RectangleF(button.Left, button.Top - (1 - e) * 10 * s, button.Width, button.Height);
                     float br = b.Height / 2;
@@ -512,6 +574,8 @@ namespace CodexAwaySteer
         readonly List<int> edgeSide = new List<int>();     // 0-3 四条边光，4/5 底角光团，6-13 点阵（6 + 边*2 + 哪一张）
         readonly List<Rectangle> edgeScreen = new List<Rectangle>();
         readonly UnlockPanel panel;
+        QuotaStrip strip;   // 暗屏上常驻的额度，那行小字也跟着它走
+        List<QuotaView> stripViews;
         readonly Timer timer = new Timer { Interval = 33 };
         readonly DateTime start = DateTime.Now;
         DateTime lastActivity = DateTime.MinValue;
@@ -584,8 +648,8 @@ namespace CodexAwaySteer
                 }
             }
             if (primary == null) primary = catchers[0];
-            var scr = Screen.FromPoint(Cursor.Position);
-            panel = new UnlockPanel(scr, style, pin) { KeyHint = keyHint };
+            var scr = Screen.FromPoint(Cursor.Position).Bounds;
+            panel = new UnlockPanel(scr, LayeredWindow.ScaleAt(new Point(scr.Left + scr.Width / 2, scr.Top + scr.Height / 2)), style, pin) { KeyHint = keyHint };
             panel.PinKey += k => { var h = PinKey; if (h != null) h(k); };
             panel.Unlocked += () => { var h = Unlocked; if (h != null) h(); };
             timer.Tick += (o, e) => Tick();
@@ -621,6 +685,18 @@ namespace CodexAwaySteer
             if (Style == LockStyle.Dark) awake = 1;
             Wake();
         }
+
+        // 额度的字变了、换了样式时调用；没变就什么也不做
+        public void SetQuota(QuotaMode mode, List<QuotaView> views, string updated)
+        {
+            if (mode == QuotaMode.Off) views = new List<QuotaView>();
+            panel.SetQuota(views, updated);
+            if (Style != LockStyle.Dark || (mode != QuotaMode.Text && mode != QuotaMode.Ring)) return;
+            if (strip == null) strip = new QuotaStrip(Screen.PrimaryScreen.Bounds, primary.Scale, mode == QuotaMode.Ring);
+            stripViews = views;
+            UpdateQuiet();
+        }
+        internal QuotaStrip Strip { get { return strip; } }
 
         public void Wake()
         {
@@ -665,7 +741,7 @@ namespace CodexAwaySteer
         }
 
         public void PinPressed(PinResult r) { panel.PinPressed(r); Wake(); }
-        public bool Saver { set { panel.Saver = value; } }
+        public bool Saver { set { panel.Saver = value; UpdateQuiet(); } }
         public void SetStatus(string s) { panel.Status = s; panel.Kick(); }
         public void SetDecisions(string s) { s = s ?? ""; if (panel.Decisions == s) return; panel.Decisions = s; panel.Kick(); }
         public void SetWaiting(string s) { if (panel.Waiting == s) return; panel.Waiting = s ?? ""; panel.Kick(); if (!string.IsNullOrEmpty(s)) Wake(); }
@@ -673,7 +749,8 @@ namespace CodexAwaySteer
         void UpdateQuiet()
         {
             if (Style != LockStyle.Dark) return;
-            primary.QuietText = "托管中 · " + count;
+            primary.QuietText = panel.Saver ? "屏保中" : "托管中 · " + count;
+            if (strip != null) { strip.Set(stripViews, stripViews.Count > 0 ? primary.QuietText : ""); primary.QuietHidden = !strip.Empty; }
             primary.Invalidate();
         }
 
@@ -681,6 +758,7 @@ namespace CodexAwaySteer
         {
             foreach (var c in catchers)
                 if (c.IsHandleCreated) Native.SetWindowPos(c.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            if (strip != null) strip.KeepOnTop();
             foreach (var g in edges) g.KeepOnTop();
             panel.KeepOnTop();
         }
@@ -717,6 +795,8 @@ namespace CodexAwaySteer
             if (!recent && panel.Visible01 && !leaving) { pin.ClearEntry(); panel.HidePanel(); }
             panel.Tick();
             UpdatePointer();
+            // 解锁面板在就让开，等它收完再回来
+            if (strip != null) strip.Step(!leaving && !panel.Visible01 && awake < 0.5f && enter >= 1, dt);
 
             if (Style == LockStyle.Dark)
             {
@@ -778,6 +858,7 @@ namespace CodexAwaySteer
             timer.Dispose();
             foreach (var c in catchers) c.Dispose();
             foreach (var g in edges) g.Dispose();
+            if (strip != null) strip.Dispose();
             panel.Dispose();
         }
     }

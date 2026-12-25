@@ -251,6 +251,64 @@ namespace CodexAwaySteer
             return GetCursorInfo(ref i) ? i.Cursor : IntPtr.Zero;
         }
 
+        // 选中块只在鼠标贴近时往旁边探：竖着的侧栏和横着的分段，100% 和 150%
+        internal static void CheckLean()
+        {
+            var cfg = Settings.Load(Path.Combine(Path.GetTempPath(), "away-lean-" + Guid.NewGuid().ToString("N")));
+            cfg.Quota = QuotaMode.Text;
+            foreach (float s in new[] { 1f, 1.5f })
+            using (var m = new MainWindow { Cfg = cfg, Pin = new PinGate(Path.GetTempPath() + "away-none"), IdleAuto = true })
+                foreach (bool down in new[] { true, false })
+                {
+                    m.PreviewGuide(false, true);
+                    int cur = down ? 2 : 1;
+                    m.Preview(false, s, MainWindow.QuotaPage, null, false).Dispose();
+                    string pre = down ? "nav" : "qseg", tag = (down ? "侧栏 " : "分段 ") + s * 100 + "%：";
+                    var f = down ? m.NavBlock : m.QuotaBlock;
+                    RectangleF c = m.RectOf(pre + cur), n = m.RectOf(pre + (cur + 1)), p = m.RectOf(pre + (cur - 1)), far = m.RectOf(pre + (down ? 0 : 3));
+                    float a0 = f.A, b0 = f.B;
+                    // 停到某处，等它稳下来
+                    Action<float, float> rest = (x, y) => { m.PointAt(new PointF(x, y)); for (int i = 0; i < 400; i++) m.Tick(0.008f); };
+                    Action<float> after = d => { if (down) rest(c.Left + c.Width / 2, c.Bottom + d * s); else rest(c.Right + d * s, c.Top + c.Height / 2); };
+                    Action<float> prev = d => { if (down) rest(c.Left + c.Width / 2, c.Top - d * s); else rest(c.Left - d * s, c.Top + c.Height / 2); };
+                    Func<bool> still = () => f.A == a0 && f.B == b0;
+
+                    rest(far.Left + far.Width / 2, far.Top + far.Height / 2);
+                    Check(still(), tag + "隔一项不动");
+                    rest(c.Left + c.Width / 2, c.Top + c.Height / 2); bool inside = still();
+                    rest(5 * s, 5 * s); bool corner = still();
+                    if (down) rest(c.Right + 40 * s, n.Top + 1); else rest(n.Left + 2, c.Bottom + 40 * s);
+                    Check(inside && corner && still(), tag + "指着自己、在窗口别处、在旁边空白处都不动");
+                    after(0.2f); bool near = f.B - b0 > 3.9f && f.B - b0 <= 4.05f && f.A == a0;
+                    prev(0.2f);
+                    Check(near && a0 - f.A > 3.9f && a0 - f.A <= 4.05f && f.B == b0, tag + "贴边探满 4 像素，另一边不动");
+                    float last = 99, jump = 0, start = 0; bool falling = true;
+                    for (float d = 0.2f; d <= 20; d += 0.4f)
+                    {
+                        after(d);
+                        float v = f.B - b0;
+                        if (last == 99) start = v; else { jump = Math.Max(jump, last - v); falling &= v <= last + 0.02f; }
+                        last = v;
+                    }
+                    Check(start > 3.9f && falling && jump < 0.25f && last == 0, tag + "越远探得越少，到 16 像素收回，没有突然弹一下");
+                    after(17); bool text = still();
+                    m.PointAt(new PointF(n.Left + n.Width / 2, n.Bottom - 2)); // 旁边那一项的远端：字仍渐亮
+                    for (int i = 0; i < 100; i++) m.Tick(0.008f);
+                    Check(text && m.Lit(pre + (cur + 1)) == 1, tag + "离得远时块不动，那一项的字照样亮");
+                    // 进出边缘：每一帧都不大跳
+                    float big = 0, was = f.B;
+                    foreach (float d in new[] { 0.2f, 40f, 0.2f, -4f, 0.2f, 15.9f, 16.1f })
+                    {
+                        m.PointAt(down ? new PointF(c.Left + c.Width / 2, c.Bottom + d * s) : new PointF(c.Right + d * s, c.Top + c.Height / 2));
+                        for (int i = 0; i < 40; i++) { m.Tick(0.008f); big = Math.Max(big, Math.Abs(f.B - was)); was = f.B; }
+                    }
+                    for (int i = 0; i < 200; i++) m.Tick(0.008f);
+                    Check(big < 1 && still(), tag + "鼠标快速进出，边缘平滑移动（单帧最多 " + big.ToString("0.00") + " 像素），最后回原位");
+                    after(6);
+                    Check(!m.Tick(0.016f) && !m.Tick(0.016f), tag + "鼠标停住后不再重画");
+                }
+        }
+
         // 真的盖上屏幕看指针（约 15 秒），不移动用户的鼠标
         static void CheckPointer(string dir)
         {
@@ -277,6 +335,23 @@ namespace CodexAwaySteer
                 Pump(100);
                 Check(RealCursor() != Catcher.Blank.Handle, tag + "解锁后指针恢复正常");
             }
+            // 额度常驻显示：面板出来就让开，收了再回来
+            var views = new List<QuotaView> { new QuotaView { Name = "示例", Lines = { new QuotaLine { Label = "本周", Percent = "40%", When = "", Frac = 0.4f, Week = true } } } };
+            var show = new LockScreen(LockStyle.Dark, "", pin) { Saver = true, QuietStart = true };
+            try
+            {
+                show.SetQuota(QuotaMode.Ring, views, "刚刚更新");
+                show.Show();
+                Pump(2200);
+                Check(show.Strip.Visibility == 1 && !show.PanelShown, "暗屏黑下来：额度常驻显示");
+                show.Wake();
+                Pump(600);
+                Check(show.PanelShown && show.Strip.Visibility == 0, "动鼠标：解锁面板出来，常驻额度让开");
+                Pump(8000);
+                Check(!show.PanelShown && show.Strip.Visibility == 1, "面板收起后常驻额度回来");
+                Check(show.Strip.Painted == 1, "淡入淡出不重画额度");
+            }
+            finally { show.Dispose(); }
             var next = new LockScreen(LockStyle.Dark, "", pin) { QuietStart = true };
             try { next.Show(); Pump(300); Check(next.PointerHidden, "到点自动换成暗屏：指针一开始就藏着"); }
             finally { next.Dispose(); }
@@ -328,7 +403,7 @@ namespace CodexAwaySteer
                 settings.Mode = AutoMode.Sun; settings.City = "北京"; settings.IdleMinutes = 10;
                 main.Open("托管");
                 Pump(500);
-                tap(mid("nav3"));
+                tap(mid("nav4"));
                 Check(main.PageName == "设置" && main.RectOf("wait").Width == 0, "点侧栏切页，旧页的控件不再能点");
                 tap(mid("nav0"));
                 tap(mid("wait"));
@@ -510,7 +585,9 @@ namespace CodexAwaySteer
             Check(!File.Exists(name(7)) && File.Exists(name(6)) && File.Exists(other) &&
                 File.ReadAllLines(Log.TodayFile).Length == 1, "七天边界、保留非本程序日志、单行写入");
             CheckAwayState(Path.Combine(dir, "away"));
+            CheckLean();
             ContinueChecks.Run(Path.Combine(dir, "continue"), Check);
+            QuotaChecks.Run(Path.Combine(dir, "quota"), Check);
             return 0;
         }
     }

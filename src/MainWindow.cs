@@ -38,16 +38,30 @@ namespace CodexAwaySteer
         public string Summary = "";
         public string Warning = "";
 
-        internal static readonly string[] Pages = { "托管", "自动继续", "记录", "设置" };
+        internal static readonly string[] Pages = { "托管", "自动继续", "额度", "记录", "设置" };
         static readonly string[] Subs = {
             "锁定键盘和鼠标，排队的消息照常发送",
             "Codex 因服务繁忙停住时，自动发送「继续」",
+            "托管时显示各账号的已用额度和恢复时间",
             "仅保存时间、对话名和结果，保留 7 天",
             "启动、解锁和版本信息" };
-        static readonly string[] NavIcons = { "home", "again", "list", "gear" };
+        static readonly string[] NavIcons = { "home", "again", "gauge", "list", "gear" };
+        internal const int QuotaPage = 2, LogPage = 3;
+        static readonly string[] QuotaNames = { "关闭", "文字", "圆环", "解锁面板" };
+        static readonly string[] QuotaNotes = {
+            "托管时不显示额度",
+            "暗屏底部显示一排文字",
+            "暗屏中间显示圆环，外圈 5 小时，内圈本周",
+            "移动鼠标后，在解锁面板中显示" };
+        public QuotaStore Quota;
+        public event Action QuotaWanted;   // 打开额度页或换了样式：读一次
+        readonly Flow qseg = new Flow();
+        readonly Dictionary<string, float> quotaKnobs = new Dictionary<string, float>(), quotaY = new Dictionary<string, float>();
+        float quotaScroll, quotaTo, quotaMax;
+        NameEdit naming;
         static readonly string[] SegNames = { "按时间", "日出日落", "始终暗屏", "始终蓝光" };
         const int LW = 840, LH = 640, Pad = 28;   // 逻辑尺寸；Pad 是四周留给投影的边
-        const float NavStep = 42, NavH = 38, SegW = 72, RowH = 46, RowH2 = 50;
+        const float NavStep = 42, NavH = 38, SegW = 72, RowH = 46, RowH2 = 50, RowQ = 54;
 
         readonly Kit kit = new Kit();
         readonly PinSheet sheet = new PinSheet();
@@ -57,6 +71,8 @@ namespace CodexAwaySteer
         readonly Swaps swaps = new Swaps();
         readonly Flow nav = new Flow(), seg = new Flow();
         readonly FramePump anim;
+        static readonly PointF Nowhere = new PointF(-9999, -9999);
+        PointF mouse = Nowhere;            // 鼠标在窗口里的位置
         float s = 1, vis;
         bool leaving, dirty;
         int page;
@@ -91,8 +107,8 @@ namespace CodexAwaySteer
             };
             KeyUp += (o, e) => { if (e.KeyCode == heldKey) heldKey = Keys.None; };
             anim = new FramePump(this, Step);
-            MouseMove += (o, e) => { kit.Mouse(e.Location, false, false); Wake(); };
-            MouseLeave += (o, e) => { kit.Leave(); Wake(); };
+            MouseMove += (o, e) => { mouse = e.Location; kit.Mouse(e.Location, false, false); Wake(); };
+            MouseLeave += (o, e) => { mouse = Nowhere; kit.Leave(); Wake(); };
             MouseDown += (o, e) => { if (e.Button == MouseButtons.Left) Press(e.Location); };
             MouseUp += (o, e) => { if (e.Button == MouseButtons.Left) { kit.Mouse(e.Location, false, true); Kick(); } };
             MouseWheel += (o, e) => Wheel(e.Location, e.Delta);
@@ -101,6 +117,7 @@ namespace CodexAwaySteer
             VisibleChanged += (o, e) =>
             {
                 if (Visible) return;
+                mouse = Nowhere;
                 sheet.CloseNow(); picker.CloseNow(); guide.CloseNow(); heldKey = Keys.None; vis = 0; leaving = false;
                 if (WindowState == FormWindowState.Normal) savedPos = Location; // 不管怎么收起，下次都开在原位置
             };
@@ -139,7 +156,7 @@ namespace CodexAwaySteer
             kit.Mouse(p, true, false);
             // 切页和分段选项按下就换，不等松手
             var at = kit.At(p);
-            if (at != null && at.Down && (at.Key.StartsWith("nav") || at.Key.StartsWith("seg"))) { at.Down = false; Fire(at.Key); }
+            if (at != null && at.Down && (at.Key.StartsWith("nav") || at.Key.StartsWith("seg") || at.Key.StartsWith("qseg"))) { at.Down = false; Fire(at.Key); }
             Kick();
         }
 
@@ -173,7 +190,8 @@ namespace CodexAwaySteer
                 // 屏幕换了或变小了，也要留在看得见的地方
                 Location = new Point(Math.Max(wa.Left - Width / 2, Math.Min(at.X, wa.Right - Width / 2)), Math.Max(wa.Top - (int)(Pad * s), Math.Min(at.Y, wa.Bottom - Height / 2)));
                 Settle();
-                if (page == 2) LoadLog();
+                if (page == LogPage) LoadLog();
+                if (page == QuotaPage) WantQuota();
                 vis = 0;
                 Show();
                 Render();
@@ -188,7 +206,9 @@ namespace CodexAwaySteer
         void Settle()
         {
             idleKnob = IdleAuto ? 1 : 0; autoKnob = AutoStart ? 1 : 0; contKnob = ContOn ? 1 : 0; saverKnob = SaverOn ? 1 : 0; pinKnob = PinOn ? 1 : 0; recT = Recording != null ? 1 : 0;
-            watchKnobs.Clear(); swaps.Reset();
+            watchKnobs.Clear(); swaps.Reset(); quotaKnobs.Clear(); quotaY.Clear();
+            int qm = Cfg != null ? (int)Cfg.Quota : 0;
+            qseg.Snap(qm * SegW, (qm + 1) * SegW);
             nav.Snap(page * NavStep, page * NavStep + NavH);
             int m = Cfg != null ? (int)Cfg.Mode : 0;
             seg.Snap(m * SegW, (m + 1) * SegW);
@@ -201,6 +221,10 @@ namespace CodexAwaySteer
 
         // 对话状态变了，托盘调用；托管页顶上那行和自动继续页要重画
         public void ThreadsChanged() { if (Visible && page <= 1) Kick(); }
+
+        // 读到了新的额度，托盘调用
+        public void QuotaChanged() { if (Visible && page == QuotaPage) Kick(); }
+        void WantQuota() { var h = QuotaWanted; if (h != null) h(); }
 
         bool PinOn { get { return Pin != null && Pin.Enabled; } }
         bool SaverOn { get { return Cfg != null && Cfg.SaverOnly; } }
@@ -241,7 +265,8 @@ namespace CodexAwaySteer
             if (back != null) before = back.Clone(ContentRect(), back.PixelFormat);
             page = i;
             pageT = 0;
-            if (i == 2) { logScroll = logTo = 0; LoadLog(); }
+            if (i == QuotaPage) { quotaScroll = quotaTo = 0; quotaY.Clear(); WantQuota(); }
+            if (i == LogPage) { logScroll = logTo = 0; LoadLog(); }
             Kick();
         }
 
@@ -258,6 +283,13 @@ namespace CodexAwaySteer
                 if (Cfg != null && (int)Cfg.Mode != m) { Cfg.Mode = (AutoMode)m; Changed("设置：自动托管的显示方式改为「" + SegNames[m] + "」"); }
                 return;
             }
+            if (key.StartsWith("qseg"))
+            {
+                int m = key[4] - '0';
+                if (Cfg != null && (int)Cfg.Quota != m) { Cfg.Quota = (QuotaMode)m; Changed("设置：显示额度改为「" + QuotaNames[m] + "」"); WantQuota(); }
+                return;
+            }
+            if (key.StartsWith("q:")) { QuotaClick(key[2], key.Substring(4)); return; }
             if (key.StartsWith("w:"))
             {
                 var t = Threads == null ? null : Threads.Find(x => x.Id == key.Substring(2));
@@ -337,7 +369,8 @@ namespace CodexAwaySteer
         {
             if (picker.Open || sheet.Open || guide.Open || !listBox.Contains(p)) return;
             if (page == 1) watchTo = Math.Max(0, Math.Min(watchMax, watchTo - delta / 120f * RowH * s));
-            if (page == 2) logTo = Math.Max(0, Math.Min(logMax, logTo - delta / 120f * 3 * 24 * s));
+            if (page == QuotaPage) quotaTo = Math.Max(0, Math.Min(quotaMax, quotaTo - delta / 120f * RowQ * s));
+            if (page == LogPage) logTo = Math.Max(0, Math.Min(logMax, logTo - delta / 120f * 3 * 24 * s));
             Kick();
         }
 
@@ -362,6 +395,11 @@ namespace CodexAwaySteer
             logLines = lines;
         }
 
+        internal void PointAt(PointF p) { mouse = p; kit.Mouse(Point.Round(p), false, false); }
+        internal float Lit(string key) { return kit[key].HoverT; }
+        internal bool Tick(float dt) { return Advance(dt); }
+        internal Flow NavBlock { get { return nav; } }
+        internal Flow QuotaBlock { get { return qseg; } }
         internal RectangleF RectOf(string key) { return kit[key].R; }
         internal bool ListOpen { get { return picker.Open; } }
         internal string PageName { get { return Pages[page]; } }
@@ -409,6 +447,21 @@ namespace CodexAwaySteer
                 to(extraT, m <= 1 ? 1 : 0, 0.2f, v => extraT = v);
                 moving |= seg.Step(m * SegW, (m + 1) * SegW, IdleAuto ? Lean("seg", SegNames.Length, m) : 0, 0, SegNames.Length * SegW, dt);
             }
+            if (Cfg != null)
+            {
+                int m = (int)Cfg.Quota;
+                moving |= qseg.Step(m * SegW, (m + 1) * SegW, Lean("qseg", QuotaNames.Length, m), 0, QuotaNames.Length * SegW, dt);
+            }
+            if (Quota != null && page == QuotaPage)
+                for (int i = 0; i < Quota.Accounts.Count; i++)
+                {
+                    var a = Quota.Accounts[i];
+                    float k, v = 0;
+                    if (quotaKnobs.TryGetValue(a.Key, out k)) to(k, a.Show ? 1 : 0, 0.2f, x => quotaKnobs[a.Key] = x);
+                    float goal = i * RowQ;
+                    if (quotaY.TryGetValue(a.Key, out v) && Glide(ref v, ref goal, float.MaxValue, dt)) { quotaY[a.Key] = v; moving = true; }
+                }
+            moving |= Glide(ref quotaScroll, ref quotaTo, quotaMax, dt);
             moving |= Glide(ref logScroll, ref logTo, logMax, dt) | Glide(ref watchScroll, ref watchTo, watchMax, dt);
             return moving || Recording != null; // 录制中键帽边框在呼吸
         }
@@ -419,11 +472,13 @@ namespace CodexAwaySteer
             if (after != null) { after.Dispose(); after = null; }
         }
 
-        // 指着旁边哪一项，选中块就往哪边探出一点
+        // 鼠标贴近选中块旁边那一项时，选中块往那边探出一点；隔着一项不动
         float Lean(string prefix, int n, int cur)
         {
-            for (int i = 0; i < n; i++) if (i != cur && kit[prefix + i].Hover) return i < cur ? -4 : 4;
-            return 0;
+            var it = kit[prefix + cur];
+            if (!it.Enabled) return 0;
+            float a = cur > 0 ? Flow.Near(it.R, kit[prefix + (cur - 1)].R, mouse, s) : 0;
+            return a != 0 || cur + 1 >= n ? a : Flow.Near(it.R, kit[prefix + (cur + 1)].R, mouse, s);
         }
 
         static bool Glide(ref float v, ref float to, float max, float dt)
@@ -691,8 +746,9 @@ namespace CodexAwaySteer
                 {
                     case 0: PageHome(g, x0, x1, y, body, bold, small); break;
                     case 1: PageContinue(g, x0, x1, y, bottom, body, small); break;
-                    case 2: PageLog(g, x0, x1, y, bottom, body, bold, small); break;
-                    case 3: PageSettings(g, x0, x1, y, body, small); break;
+                    case QuotaPage: PageQuota(g, x0, x1, y, bottom, body, small); break;
+                    case LogPage: PageLog(g, x0, x1, y, bottom, body, bold, small); break;
+                    case 4: PageSettings(g, x0, x1, y, body, small); break;
                 }
             }
         }
@@ -823,7 +879,7 @@ namespace CodexAwaySteer
                 float ry = y + RowH * s;
                 Select(g, "wait", Row(g, x0, x1, ry, RowH, "等待时间", null, true, body, small), Cfg.IdleMinutes + " 分钟", body, en);
                 ry += RowH * s;
-                Segments(g, Row(g, x0, x1, ry, RowH, "显示方式", null, true, body, small), small, en);
+                Segments(g, Row(g, x0, x1, ry, RowH, "显示方式", null, true, body, small), small, en, "seg", SegNames, seg, (int)Cfg.Mode);
                 ry += RowH * s;
                 if (ek > 0)
                 {
@@ -901,23 +957,23 @@ namespace CodexAwaySteer
             Draw.Text(g, kt, small, rec ? T.Accent : Draw.Mix(T.Sub, T.Text, it.HoverT), kr, StringAlignment.Center);
         }
 
-        void Segments(Graphics g, RectangleF row, Font f, bool en)
+        void Segments(Graphics g, RectangleF row, Font f, bool en, string prefix, string[] names, Flow seg, int sel)
         {
             var T = kit.T;
-            float w = SegNames.Length * SegW * s + 6 * s;
+            float w = names.Length * SegW * s + 6 * s;
             var tr = new RectangleF(row.Right - w, row.Top + (row.Height - 30 * s) / 2, w, 30 * s);
             Draw.Fill(g, tr, 15 * s, kit.Dm(T.Well));
             float th = 24 * s * seg.Thick;
             var pill = new RectangleF(tr.Left + 3 * s + seg.A * s, tr.Top + (tr.Height - th) / 2, (seg.B - seg.A) * s, th);
             Chosen(g, pill, th / 2);
             using (var fb = F(13, true))
-                for (int i = 0; i < SegNames.Length; i++)
+                for (int i = 0; i < names.Length; i++)
                 {
-                    var it = kit["seg" + i];
+                    var it = kit[prefix + i];
                     var r = new RectangleF(tr.Left + 3 * s + i * SegW * s, tr.Top, SegW * s, tr.Height);
                     kit.Place(it, r, en);
                     float on = Math.Max(0, 1 - Math.Abs((seg.A + seg.B) / 2 - (i + 0.5f) * SegW) / (SegW * 0.6f));
-                    Draw.Text(g, SegNames[i], (int)Cfg.Mode == i ? fb : f, kit.Dm(Draw.Mix(T.Sub, T.Text, Math.Max(on, 0.3f + it.HoverT * 0.6f))), r, StringAlignment.Center);
+                    Draw.Text(g, names[i], sel == i ? fb : f, kit.Dm(Draw.Mix(T.Sub, T.Text, Math.Max(on, 0.3f + it.HoverT * 0.6f))), r, StringAlignment.Center);
                 }
         }
 
@@ -987,6 +1043,117 @@ namespace CodexAwaySteer
             kit.DimK = 1;
             g.Restore(state);
             Bar(g, box, watchScroll, watchMax);
+        }
+
+        void QuotaClick(char what, string key)
+        {
+            var a = Quota == null ? null : Quota.Accounts.Find(x => x.Key == key);
+            if (a == null) return;
+            if (what == 't') { a.Show = !a.Show; Quota.Save(); }
+            if (what == 'u' || what == 'd') { if (Quota.Move(key, what == 'u' ? -1 : 1)) Quota.Save(); }
+            if (what == 'n' && naming == null && IsHandleCreated && Visible)
+            {
+                var r = kit["q:n:" + key].R;
+                var at = new Rectangle(Left + (int)(r.Left + 10 * s), Top + (int)(r.Top + 2 * s), (int)(170 * s), (int)(r.Height - 4 * s));
+                naming = new NameEdit(at, Quota.NameOf(a), s, kit.T, name =>
+                {
+                    naming = null;
+                    if (name != null) { Quota.Rename(a, name); Quota.Save(); }
+                    Kick();
+                });
+                naming.Show(this);
+            }
+            Kick();
+        }
+
+        static string QuotaState(QuotaAccount a, DateTime now)
+        {
+            var v = QuotaText.View(a, "", now);
+            var parts = new List<string>();
+            foreach (var l in v.Lines) parts.Add(l.Label + (l.Percent == "" ? "已恢复" : " " + l.Percent));
+            if (v.Age != "") parts.Add(v.Age);
+            return string.Join("　", parts);
+        }
+
+        void PageQuota(Graphics g, float x0, float x1, float y, float bottom, Font body, Font small)
+        {
+            var T = kit.T;
+            if (Cfg == null) return;
+            int mode = (int)Cfg.Quota;
+            bool on = mode != 0, missing = Quota != null && Quota.State == QuotaStore.Fetch.Missing;
+            float h = RowH + 30;
+            Card(g, new RectangleF(x0, y, x1 - x0, h * s));
+            Segments(g, Row(g, x0, x1, y, RowH, "显示额度", null, false, body, small), small, true, "qseg", QuotaNames, qseg, mode);
+            swaps.Text(g, kit, "qnote", on && missing ? "没有找到额度来源。安装 Agent HUD 或 Orca 并登录账号后才能显示" : QuotaNotes[mode], small, on && missing ? T.Danger : T.Sub,
+                new RectangleF(x0 + 14 * s, y + 41 * s, x1 - x0 - 28 * s, 22 * s), StringAlignment.Near);
+            y += h * s + 15 * s;
+            Draw.Text(g, "账号", small, T.Sub, new RectangleF(x0 + 4 * s, y, 200 * s, 18 * s), StringAlignment.Near);
+            Draw.Text(g, "点名称可以修改", small, T.Sub, new RectangleF(x1 - 204 * s, y, 200 * s, 18 * s), StringAlignment.Far);
+            y += 25 * s;
+
+            int n = Quota == null ? 0 : Quota.Accounts.Count;
+            float rh = RowQ * s;
+            var box = new RectangleF(x0, y, x1 - x0, n == 0 ? 96 * s : Math.Min(bottom - y - 26 * s, n * rh));
+            listBox = box;
+            Card(g, box);
+            if (n == 0)
+            {
+                string t = !on ? "打开后会列出已登录的账号" : missing ? "没有账号" : Quota != null && Quota.State == QuotaStore.Fetch.Failed ? "读不到额度，请确认 Agent HUD 或 Orca 已打开" :
+                    Quota != null && Quota.State == QuotaStore.Fetch.Ok ? "还没有登录账号" : "正在读取额度";
+                Draw.Text(g, t, body, T.Sub, box, StringAlignment.Center);
+            }
+            else
+            {
+                quotaMax = Math.Max(0, n * rh - box.Height);
+                quotaScroll = Math.Min(quotaScroll, quotaMax);
+                var now = DateTime.Now;
+                var state = g.Save();
+                using (var clip = Draw.Round(box, 14 * s)) g.SetClip(clip, CombineMode.Intersect);
+                for (int i = 1; i < n; i++)
+                {
+                    float ly = (int)(box.Top + i * rh - quotaScroll) + 0.5f;
+                    using (var pen = new Pen(T.Divider, 1)) g.DrawLine(pen, x0 + 14 * s, ly, x1 - 14 * s, ly);
+                }
+                for (int i = 0; i < n; i++)
+                {
+                    var a = Quota.Accounts[i];
+                    float at, knob;
+                    if (!quotaY.TryGetValue(a.Key, out at)) quotaY[a.Key] = at = i * RowQ;
+                    if (!quotaKnobs.TryGetValue(a.Key, out knob)) quotaKnobs[a.Key] = knob = a.Show ? 1 : 0;
+                    float ry = box.Top + at * s - quotaScroll;
+                    if (ry + rh <= box.Top || ry >= box.Bottom) continue;
+                    var r = new RectangleF(x0 + 14 * s, ry, x1 - x0 - 28 * s, rh);
+                    kit.DimK = (on ? 1 : 0.6f) * (0.55f + 0.45f * Draw.Ease(knob));
+                    // 名称：点一下改
+                    string name = Quota.NameOf(a);
+                    float nw = Math.Min(230 * s, Draw.Measure(g, name, body) + 3 * s);
+                    var ni = kit["q:n:" + a.Key];
+                    var nr = new RectangleF(r.Left - 8 * s, r.Top + 5 * s, nw + 38 * s, 24 * s);
+                    kit.Place(ni, nr);
+                    if (ni.HoverT > 0) Draw.Fill(g, nr, 7 * s, Draw.Alpha(Draw.Mix(T.CardHover, T.CardDown, ni.DownT), ni.HoverT));
+                    Draw.Text(g, name, body, kit.Dm(T.Text), new RectangleF(r.Left, nr.Top, nw, nr.Height), StringAlignment.Near);
+                    Icons.Paint(g, "pen", new RectangleF(r.Left + nw + 8 * s, nr.Top + 6 * s, 12 * s, 12 * s), kit.Dm(Draw.Mix(T.Sub, T.Text, ni.HoverT)), 1.2f);
+                    Draw.Text(g, QuotaState(a, now), small, kit.Dm(T.Sub), new RectangleF(r.Left, r.Top + 29 * s, r.Width - 130 * s, 18 * s), StringAlignment.Near);
+                    // 先后顺序
+                    kit.DimK = on ? 1 : 0.6f;
+                    for (int d = 0; d < 2; d++)
+                    {
+                        bool can = d == 0 ? i > 0 : i < n - 1;
+                        var bi = kit[(d == 0 ? "q:u:" : "q:d:") + a.Key];
+                        var br = new RectangleF(r.Right - (118 - d * 32) * s, r.Top + (rh - 28 * s) / 2, 28 * s, 28 * s);
+                        kit.Place(bi, br, can);
+                        float hv = can ? Math.Max(bi.HoverT, bi.DownT) : 0;
+                        if (hv > 0) Draw.Fill(g, br, 14 * s, Draw.Alpha(Draw.Mix(T.CardHover, T.CardDown, bi.DownT), hv));
+                        Icons.Paint(g, d == 0 ? "up" : "down", RectangleF.Inflate(br, -8 * s, -8 * s), kit.Dm(Draw.Alpha(Draw.Mix(T.Sub, T.Text, hv), can ? 1 : 0.35f)), 1.4f);
+                    }
+                    Toggle(g, "q:t:" + a.Key, r, knob);
+                    foreach (var k in new[] { "q:n:", "q:u:", "q:d:", "q:t:" }) kit[k + a.Key].R = RectangleF.Intersect(kit[k + a.Key].R, box);
+                }
+                kit.DimK = 1;
+                g.Restore(state);
+                Bar(g, box, quotaScroll, quotaMax);
+            }
+            Draw.Text(g, "托管时每分钟读取一次，不会切换账号，也不保存邮箱", small, T.Sub, new RectangleF(x0 + 4 * s, box.Bottom + 9 * s, x1 - x0 - 8 * s, 18 * s), StringAlignment.Near);
         }
 
         void PageLog(Graphics g, float x0, float x1, float y, float bottom, Font body, Font bold, Font small)

@@ -82,6 +82,8 @@ namespace CodexAwaySteer
         bool automaticEntry;
         bool saver; // 这一次托管只当屏保：不碰 Codex，也不对外说「不在」
         readonly AutoContinue auto;
+        readonly QuotaStore quota;
+        readonly QuotaSource quotaSource;
         Worker worker;
         bool pendingWorker;
         int sent, continued, recovered; // 都只算这一次托管里的
@@ -159,6 +161,16 @@ namespace CodexAwaySteer
             mainWindow.IdleAutoChanged += on => { settings.IdleAuto = on; settings.Save(); Log.Write(on ? "设置：空闲自动托管 打开" : "设置：空闲自动托管 关闭"); };
             mainWindow.AutoStartChanged += on => { settings.AutoStart = on; settings.Save(); if (!opts.Sim) TryAutoStart(on); };
             mainWindow.Pin = pin;
+            quota = new QuotaStore(opts.DataDir);
+            quotaSource = new QuotaSource(quota.Salt, Settings.Simulating ? () => null : (Func<string>)null); // 模拟时不碰真的程序
+            quotaSource.Read += (got, installed) => Ui(() => OnQuota(got, installed));
+            mainWindow.Quota = quota;
+            mainWindow.QuotaWanted += () =>
+            {
+                if (settings.Quota == QuotaMode.Off) return;
+                if (quota.Accounts.Count == 0) quota.State = QuotaStore.Fetch.Reading;
+                quotaSource.ReadOnce();
+            };
             mainWindow.RecordKey += BeginRecord;
             mainWindow.CancelRecord += EndRecord;
             mainWindow.ExitApp += ExitApp;
@@ -207,6 +219,20 @@ namespace CodexAwaySteer
                 t.Tick += (o, e) => { t.Stop(); Unlock("到了测试设定的时间"); ExitAfterUnlock(); };
                 t.Start();
             }
+        }
+
+        void OnQuota(System.Collections.Generic.List<QuotaReading> got, bool installed)
+        {
+            quota.State = got != null ? QuotaStore.Fetch.Ok : installed ? QuotaStore.Fetch.Failed : QuotaStore.Fetch.Missing;
+            if (got != null) { quota.Merge(got, DateTime.Now); quota.Save(); }
+            mainWindow.QuotaChanged();
+            if (lockScreen != null) ShowQuota(lockScreen);
+        }
+
+        void ShowQuota(LockScreen screen)
+        {
+            var now = DateTime.Now;
+            screen.SetQuota(settings.Quota, quota.Views(now), quota.Updated(now));
         }
 
         void SetAutoContinue(bool on)
@@ -423,6 +449,7 @@ namespace CodexAwaySteer
                 // 不打断已经开始的长按解锁或输密码；松手后下一次心跳再换。
                 if (target != lockStyle && fadingOut == null && pin.Entry.Length == 0 && pinRelease == null && (Control.MouseButtons & MouseButtons.Left) == 0)
                     SwitchStyle(target);
+                ShowQuota(lockScreen); // 「X 分钟前」和过了恢复时间，不等新数据也要变
                 if (saver) return;
                 // 托管中：刷新心跳，顺手把 Claude/Codex 替你做的选择数显示到面板上
                 AwayState.Write(true, lockStyle, lockedAt);
@@ -438,6 +465,7 @@ namespace CodexAwaySteer
         {
             var screen = new LockScreen(style, UnlockHint(), pin) { Saver = saver };
             screen.PinKey += PressPin;
+            ShowQuota(screen);
             screen.Unlocked += () => { if (screen == lockScreen) Unlock("按住了解锁按钮"); };
             return screen;
         }
@@ -503,6 +531,7 @@ namespace CodexAwaySteer
             }
             lockStyle = style;
             automaticEntry = automatic;
+            quotaSource.Hosting = settings.Quota != QuotaMode.Off;
             Log.Write((automatic ? "自动进入" : "手动进入") + (style == LockStyle.Glow ? "蓝光托管" : "暗屏托管") + (saver ? "（只当屏保）" : ""));
             UpdateTray();
             if (saver) return;
@@ -552,6 +581,7 @@ namespace CodexAwaySteer
             // 先停手：后台循环马上取消，正在等的点击不会再发出去。
             if (worker != null) worker.Stop();
             if (auto != null) auto.Hosting(false);
+            quotaSource.Hosting = false;
             pendingWorker = false;
             guard.Locked = false;
             SetThreadExecutionState(ES_CONTINUOUS);
@@ -613,6 +643,7 @@ namespace CodexAwaySteer
             Unlock("退出程序");
             if (worker != null) worker.Stop();
             if (auto != null) auto.Stop();
+            quotaSource.Dispose();
             trayClicks.Dispose();
             guard.Dispose();
             tray.Visible = false;

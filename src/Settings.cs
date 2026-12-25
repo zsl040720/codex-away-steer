@@ -11,6 +11,7 @@ namespace CodexAwaySteer
     {
         public bool AutoContinue = false;
         public bool SaverOnly;                       // 只当屏保：照常锁屏和调暗，Codex 那一套全停；各项原来的设置不动，关掉就恢复
+        public QuotaMode Quota = QuotaMode.Off;      // 托管时显示各账号的已用额度
         public List<string> WatchSkip = new List<string>();
         public bool IdleAuto = true;
         public bool AutoStart = true;
@@ -86,6 +87,10 @@ namespace CodexAwaySteer
                     case "DARKTO": s.DarkTo = Minutes(value, 1439, 7 * 60); continue;
                     case "SUNDELAY": s.SunDelay = Minutes(value, 180, 0); continue;
                     case "CITY": s.City = Sun.Cities[Sun.IndexOf(value)].Name; continue;
+                    case "QUOTA":
+                        QuotaMode q;
+                        s.Quota = Enum.TryParse(value, true, out q) && q.ToString().Equals(value, StringComparison.OrdinalIgnoreCase) && Enum.IsDefined(typeof(QuotaMode), q) ? q : QuotaMode.Off;
+                        continue;
                     case "AUTOMODE":
                         AutoMode m;
                         // Enum.TryParse 也接受数字和逗号拼接，配置文件只认四个模式名。
@@ -111,7 +116,7 @@ namespace CodexAwaySteer
             try
             {
                 File.WriteAllText(tmp, "IdleAuto=" + IdleAuto + "\r\nAutoStart=" + AutoStart +
-                    "\r\nHudTip=" + HudTip + "\r\nSaverOnly=" + SaverOnly + "\r\nAutoContinue=" + AutoContinue + "\r\nWatchSkip=" + string.Join(",", WatchSkip) +
+                    "\r\nHudTip=" + HudTip + "\r\nSaverOnly=" + SaverOnly + "\r\nQuota=" + Quota + "\r\nAutoContinue=" + AutoContinue + "\r\nWatchSkip=" + string.Join(",", WatchSkip) +
                     "\r\nGlowKey=" + GlowKey.Serialize() + "\r\nDarkKey=" + DarkKey.Serialize() +
                     "\r\nPinGrace=" + PinGrace + "\r\nIdleMinutes=" + IdleMinutes + "\r\nAutoMode=" + Mode + "\r\nDarkFrom=" + DarkFrom + "\r\nDarkTo=" + DarkTo +
                     "\r\nCity=" + City + "\r\nSunDelay=" + SunDelay + "\r\n",

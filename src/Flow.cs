@@ -19,6 +19,22 @@ namespace CodexAwaySteer
 
         public void Snap(float ta, float tb) { a = ta; b = tb; va = vb = peek = 0; len = Math.Max(1, tb - ta); ready = true; }
 
+        const float Reach = 4, Range = 16;
+
+        // 鼠标在紧挨着的那一项上、离选中块多近，就往那边探多少：贴边探满，离开 16 像素减到 0，中间平滑。
+        // 按选中块停稳的位置算，不跟着探出去的边变，免得来回抖
+        public static float Near(RectangleF cur, RectangleF next, PointF m, float scale)
+        {
+            if (cur.Width <= 0 || next.Width <= 0 || cur.Contains(m)) return 0;
+            bool down = Math.Abs(next.Top - cur.Top) > Math.Abs(next.Left - cur.Left);
+            if (down ? m.X < next.Left || m.X >= next.Right : m.Y < next.Top || m.Y >= next.Bottom) return 0;
+            bool after = down ? next.Top > cur.Top : next.Left > cur.Left;
+            float d = down ? (after ? m.Y - cur.Bottom : cur.Top - m.Y) : (after ? m.X - cur.Right : cur.Left - m.X);
+            float t = d / (Range * scale);
+            if (t < 0 || t >= 1) return 0;
+            return (after ? Reach : -Reach) * (1 - t * t * (3 - 2 * t));
+        }
+
         // lean：指着旁边那一项时往那边探出多少（负数是往前）。lo/hi 是轨道两头
         public bool Step(float ta, float tb, float lean, float lo, float hi, float dt)
         {
@@ -225,6 +241,14 @@ namespace CodexAwaySteer
                         break;
                     case "min": g.DrawLine(p, 4, 12, 20, 12); break;
                     case "close": g.DrawLine(p, 5, 5, 19, 19); g.DrawLine(p, 19, 5, 5, 19); break;
+                    case "up": g.DrawLines(p, new[] { new PointF(5, 15), new PointF(12, 8), new PointF(19, 15) }); break;
+                    case "gauge":
+                        g.DrawArc(p, 3.5f, 3.5f, 17, 17, -90, 285);
+                        g.DrawArc(p, 8.5f, 8.5f, 7, 7, -90, 200);
+                        break;
+                    case "pen":
+                        g.DrawLines(p, new[] { new PointF(5, 19), new PointF(6, 14.5f), new PointF(16, 4.5f), new PointF(19.5f, 8), new PointF(9.5f, 18), new PointF(5, 19) });
+                        break;
                     case "down": g.DrawLines(p, new[] { new PointF(5, 9), new PointF(12, 16), new PointF(19, 9) }); break;
                 }
             }
