@@ -1331,7 +1331,7 @@ namespace CodexAwaySteer
                 g.Restore(st);
             }
             y += more * pk;
-            Toggle(g, "sleep", Row(g, x0, x1, y, RowH2, "识别睡眠", "这段时间里托管满 10 分钟算睡着，供其他工具读取", true, body, small), sleepKnob);
+            Toggle(g, "sleep", Row(g, x0, x1, y, RowH2, "识别睡眠", "这段时间暗屏全黑，不显示额度；托管满 10 分钟算睡着", true, body, small), sleepKnob);
             y += RowH2 * s;
             if (zk > 0 && Cfg != null)
             {

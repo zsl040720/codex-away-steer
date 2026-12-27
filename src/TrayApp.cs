@@ -274,6 +274,7 @@ namespace CodexAwaySteer
         void ShowQuota(LockScreen screen)
         {
             var now = DateTime.Now;
+            screen.Night = AutoStyle.Night(settings, now);
             screen.SetQuota(settings.Quota, quota.Views(now), quota.Updated(now));
         }
 

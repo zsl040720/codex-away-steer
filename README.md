@@ -90,8 +90,9 @@ Agent HUD 是独立的第三方软件，与本工具没有隶属关系。
 
 ## 识别睡眠（默认关）
 
-让别的工具知道你是不是睡了。在主窗口「设置」页打开，时段默认 23:00 到 8:30。
+睡觉时屏幕全黑，也让别的工具知道你是不是睡了。在主窗口「设置」页打开，时段默认 23:00 到 8:30。
 
+- 这段时间里暗屏全黑：不显示额度和小字，自动切换也不会因为天亮换成蓝光；动一下鼠标照样出解锁面板。选了「始终蓝光」或手动开蓝光托管时不受影响。
 - 这段时间里托管满 10 分钟算睡着；白天托管只算走开。过了结束时间还没解锁，继续算睡着。
 - 解锁马上算「在」；3 分钟没再托管、人还在动键鼠，才算醒。夜里看一眼又睡，还是同一觉。
 - 「只当屏保」时也算，但 `hosting` 仍是 `false`。
@@ -144,7 +145,16 @@ python -I .\hooks\install_claude_hooks.py --remove
 python -I .\hooks\install_claude_hooks.py --redirect 对话名
 ```
 
-它和托管开没开无关，只改收件人，不改正文，也不替你放行权限。找不到、分不清或出错时，消息照原样发出。每改一次，在 `%LOCALAPPDATA%\CodexAwaySteer\logs\redirect.log` 记一行编号。想关掉，删除 `%LOCALAPPDATA%\CodexAwaySteer\hud-redirect.json` 即可。
+它和托管开没开无关，只改收件人，不改正文，也不替你放行权限。一分钟内有几个同名对话都用过时，先跳过已经关掉的，再选最近用的。找不到或出错时，消息照原样发出。每改一次，在 `%LOCALAPPDATA%\CodexAwaySteer\logs\redirect.log` 记一行编号。想关掉，删除 `%LOCALAPPDATA%\CodexAwaySteer\hud-redirect.json` 即可。
+
+Codex 也能装同一套规则（Codex CLI 0.180.0 上验证过）：
+
+```powershell
+python -I .\hooks\install_codex_hooks.py 对话名
+python -I .\hooks\install_codex_hooks.py --remove
+```
+
+它只在 Codex 的 `hooks.json` 末尾加一条，改之前先备份。装好后要你自己在 Codex 里输入 `/hooks`，看过并信任指向 `away_hook.py` 的那一条，它才会运行。Codex 原来要你批准的调用，照样要批准。从 Orca 里开的 Codex 用的是 Orca 同步过去的副本，要等 Orca 同步后才看得到这一条。
 
 ## 它会碰什么、不会碰什么
 

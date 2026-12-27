@@ -71,8 +71,13 @@ namespace CodexAwaySteer
     // 现在该用哪种托管，以及菜单上那行说明。
     static class AutoStyle
     {
+        // 睡觉的时段（用「识别睡眠」的时间）：屏幕要全黑
+        public static bool Night(Settings s, DateTime t) { return s.Sleep && InRange(t, s.SleepFrom, s.SleepTo); }
+
         public static LockStyle Now(Settings s, DateTime t)
         {
+            // 天亮了人还在睡，先不换成蓝光；用户指定始终蓝光的照旧
+            if (s.Mode != AutoMode.Glow && Night(s, t)) return LockStyle.Dark;
             switch (s.Mode)
             {
                 case AutoMode.Dark: return LockStyle.Dark;
@@ -124,6 +129,8 @@ namespace CodexAwaySteer
 
         public static string Describe(Settings s, DateTime t)
         {
+            if ((s.Mode == AutoMode.Sun || s.Mode == AutoMode.Schedule) && Night(s, t))
+                return "睡眠时段使用暗屏，" + Hm(s.SleepTo) + " 后恢复自动切换";
             switch (s.Mode)
             {
                 case AutoMode.Dark: return "始终使用暗屏";

@@ -206,6 +206,18 @@ namespace CodexAwaySteer
                 AutoStyle.AtHeartbeat(s, delayed, false, LockStyle.Glow) == LockStyle.Glow &&
                 AutoStyle.AtHeartbeat(s, rise, false, LockStyle.Dark) == LockStyle.Dark,
                 "日出日落：自动进入双向切换，手动进入保持原形态");
+            var z = Settings.Load(Path.Combine(dir, "night"));
+            z.Sleep = true; z.SleepFrom = 1410; z.SleepTo = 510; z.Mode = AutoMode.Sun; z.City = "北京";
+            var late = summer.AddHours(23.5); var dawn = summer.AddHours(7.5); var up = summer.AddHours(8.5);
+            Check(!AutoStyle.Night(z, late.AddSeconds(-1)) && AutoStyle.Night(z, late) && AutoStyle.Night(z, dawn) && !AutoStyle.Night(z, up),
+                "睡眠时段：包含开始、不含结束，跨午夜");
+            Check(AutoStyle.AtHeartbeat(z, dawn, true, LockStyle.Dark) == LockStyle.Dark && AutoStyle.AtHeartbeat(z, up, true, LockStyle.Dark) == LockStyle.Glow,
+                "天亮了还在睡眠时段：不换蓝光，时段过了才换");
+            Check(AutoStyle.Describe(z, dawn) == "睡眠时段使用暗屏，08:30 后恢复自动切换", "睡眠时段的说明");
+            z.Mode = AutoMode.Glow;
+            Check(AutoStyle.Now(z, dawn) == LockStyle.Glow, "指定始终蓝光的，睡眠时段照旧");
+            z.Mode = AutoMode.Sun; z.Sleep = false;
+            Check(!AutoStyle.Night(z, late) && AutoStyle.Now(z, dawn) == LockStyle.Glow, "没开识别睡眠：和原来一样");
             var before = delayed.Date.AddSeconds(-1);
             if (before >= set && delayed.Date == rise.Date)
                 Check(AutoStyle.Describe(s, before).StartsWith("明晚 " + delayed.ToString("HH:mm")) &&
@@ -310,6 +322,42 @@ namespace CodexAwaySteer
         }
 
         // 真的盖上屏幕看指针（约 15 秒），不移动用户的鼠标
+        // 睡眠时段全黑，约 25 秒，会盖住整个屏幕；不碰键鼠，进程一停画面就没了
+        static void CheckNight(PinGate pin, List<QuotaView> views)
+        {
+            var dim = new LockScreen(LockStyle.Dark, "", pin) { Saver = true, QuietStart = true };
+            try
+            {
+                dim.SetQuota(QuotaMode.Ring, views, "刚刚更新");
+                dim.Show();
+                Pump(2200);
+                bool lit = dim.Strip.Visibility == 1 && dim.Cover < 0.96;
+                dim.Night = true;
+                Pump(1000);
+                bool mid = dim.QuietK > 0.2f && dim.QuietK < 0.8f;
+                Pump(1800);
+                Check(lit && mid && dim.Strip.Visibility == 0 && dim.QuietK == 0 && dim.Cover > 0.99, "到了睡眠时段：额度和小字慢慢淡掉，全黑");
+                dim.Wake();
+                Pump(600);
+                Check(dim.PanelShown && dim.Strip.Visibility == 0, "全黑时动鼠标：解锁面板照样出来");
+                Pump(8000);
+                Check(!dim.PanelShown && dim.Strip.Visibility == 0 && dim.Cover > 0.99, "面板收起后还是全黑");
+                dim.Night = false;
+                Pump(2800);
+                Check(dim.Strip.Visibility == 1 && dim.QuietK == 1 && dim.Cover < 0.96, "时段过了：额度回来");
+                dim.Night = true;
+                Pump(2800);
+                bool black = dim.Cover > 0.99, gone = false;
+                dim.Leave(() => gone = true);
+                Pump(700);
+                Check(black && gone && dim.Cover < 0.01, "全黑时解锁：半秒内淡出，屏幕恢复");
+            }
+            finally { dim.Dispose(); }
+            dim = new LockScreen(LockStyle.Dark, "", pin) { Night = true, QuietStart = true };
+            try { dim.Show(); Pump(100); Check(dim.QuietK == 0, "夜里进托管：一开始就没有小字"); }
+            finally { dim.Dispose(); }
+        }
+
         static void CheckPointer(string dir)
         {
             var pin = new PinGate(dir);
@@ -352,6 +400,7 @@ namespace CodexAwaySteer
                 Check(show.Strip.Painted == 1, "淡入淡出不重画额度");
             }
             finally { show.Dispose(); }
+            CheckNight(pin, views);
             var next = new LockScreen(LockStyle.Dark, "", pin) { QuietStart = true };
             try { next.Show(); Pump(300); Check(next.PointerHidden, "到点自动换成暗屏：指针一开始就藏着"); }
             finally { next.Dispose(); }
@@ -515,6 +564,13 @@ namespace CodexAwaySteer
         {
             Console.OutputEncoding = new System.Text.UTF8Encoding(false);
             if (args[0] == "--own") { ContinueChecks.SimWindow(args[1], Check); return 0; }
+            if (args[0] == "--night")
+            {
+                Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
+                Settings.Simulating = true;
+                CheckNight(new PinGate(args[1]), new List<QuotaView> { new QuotaView { Name = "示例", Lines = { new QuotaLine { Label = "本周", Percent = "40%", When = "", Frac = 0.4f, Week = true } } } });
+                return 0;
+            }
             if (args[0] == "--windows") { CheckWindows(args[1]); return 0; }
             if (args[0] == "--pin") { HotkeyChecks.PinRun(args[1], args[2], Check); return 0; }
             if (args[0] == "--keys") { new HotkeyChecks().Run(Check); return 0; }

@@ -2,11 +2,13 @@
 
 用法
   钩子：python -I away_hook.py hook        从标准输入读 Claude Code 的钩子 JSON
+  钩子：python -I away_hook.py codex       给 Codex 用，只改收件地址，别的都不管
   记录：python -I away_hook.py record      从标准输入读一条记录（JSON）
 
 底线
   - 读不到状态、状态坏了、心跳超时、程序出错：一律当作「不在托管」，什么都不拦。
-  - 托管只用来跳过普通提问，不算任何授权；从不输出 allow，不碰权限确认。
+  - 托管只用来跳过普通提问，不算任何授权，不碰权限确认。
+    唯一写 allow 的地方是给 Codex 改收件地址：Codex 规定改参数时必须带上它，权限确认照走。
 
 改收件地址（可选，和托管无关）
   同名对话换了编号后，经 Agent HUD 发往旧编号的消息会送不到。hud-redirect.json 里写了名字
@@ -26,10 +28,10 @@ DECISIONS = os.environ.get("AWAY_DECISIONS_DIR") or os.path.join(ROOT, "decision
 REDIRECT = os.environ.get("AWAY_REDIRECT_FILE") or os.path.join(ROOT, "hud-redirect.json")
 REDIRECT_LOG = os.environ.get("AWAY_REDIRECT_LOG") or os.path.join(ROOT, "logs", "redirect.log")
 PROJECTS = os.environ.get("AWAY_PROJECTS_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "projects")
-SEND_TOOL = "mcp__agent-hud__send_message"
+SEND_TOOLS = ("mcp__agent-hud__send_message", "mcp__agent_hud__send_message")  # Claude 和 Codex 的写法
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 TAIL_BYTES = 16 * 1024 * 1024  # 标题会反复写进记录，从尾部往前最多找这么多
-TIE_SECONDS = 60  # 两个同名对话的活动时间差不到这么多，就算分不清
+TIE_SECONDS = 60  # 同名对话的活动时间差不到这么多，就算并列：旧的关掉时也会写一笔，不能只看谁更新
 STALE_SECONDS = 30
 LIMIT = 600  # 单个字段最多保留的字数，防止把大段内容写进记录
 
@@ -144,7 +146,17 @@ def sessions():
     return found
 
 
-def redirect(tool_input):
+def closed(path):
+    """对话关掉时，Claude 会在记录最后写一行 cost-state；看不出来就当没关"""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 256 * 1024))
+            return json.loads(f.read().strip().split(b"\n")[-1]).get("type") == "cost-state"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def redirect(tool_input, codex=False):
     to = tool_input.get("to")
     if not isinstance(to, str) or not to or not os.path.exists(REDIRECT):
         return
@@ -156,19 +168,23 @@ def redirect(tool_input):
     name = to if to in names else title_of(known[to][1]) if to in known else None
     if not isinstance(name, str) or name not in names:
         return
-    current = None
+    same = []
     for sid, (at, path) in sorted(known.items(), key=lambda x: -x[1][0]):
-        if current and current[1] - at >= TIE_SECONDS:
+        if same and same[0][1] - at >= TIE_SECONDS:
             break
-        if title_of(path) != name:
-            continue
-        if current:
-            return  # 两个都刚用过，分不清
-        current = (sid, at)
-    if not current or current[0] == to:
+        if title_of(path) == name:
+            same.append((sid, at, path))
+    if not same:
         return
-    out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": dict(tool_input, to=current[0])}}
-    sys.stdout.write(json.dumps(out, ensure_ascii=False))
+    current = same[0]  # 最近活动的
+    if len(same) > 1:  # 并列时先跳过已经关掉的；都关了或都开着，还是选最近活动的
+        current = next((x for x in same if not closed(x[2])), current)
+    if current[0] == to:
+        return
+    out = {"hookEventName": "PreToolUse", "updatedInput": dict(tool_input, to=current[0])}
+    if codex:
+        out["permissionDecision"] = "allow"
+    sys.stdout.write(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
     try:
         os.makedirs(os.path.dirname(REDIRECT_LOG), exist_ok=True)
         with open(REDIRECT_LOG, "a", encoding="utf-8", newline="\n") as f:
@@ -178,16 +194,18 @@ def redirect(tool_input):
         pass  # 记不了不影响改地址
 
 
-def run_hook():
+def run_hook(codex=False):
     try:
         data = json.load(sys.stdin)
     except Exception:
         return 0
     if not isinstance(data, dict):
         return 0
-    if data.get("hook_event_name") == "PreToolUse" and data.get("tool_name") == SEND_TOOL:
+    if data.get("hook_event_name") == "PreToolUse" and data.get("tool_name") in SEND_TOOLS:
         if isinstance(data.get("tool_input"), dict):
-            redirect(data["tool_input"])
+            redirect(data["tool_input"], codex)
+        return 0
+    if codex:
         return 0
     if hosting() is None:
         return 0
@@ -268,7 +286,7 @@ def main():
     try:
         if mode == "record":
             return run_record()
-        return run_hook()
+        return run_hook(mode == "codex")
     except Exception:
         # 钩子出错一律放行：不输出任何东西
         return 0 if mode != "record" else 1

@@ -16,6 +16,7 @@ namespace CodexAwaySteer
         public PointF QuietOffset; // 每隔几分钟换个位置，防烧屏（相对屏幕宽高的比例）
         public float Scale = 1;
         public bool QuietHidden;
+        public float QuietK = 1; // 小字的浓淡，夜里淡到 0
 
         // 空光标：只用在自己的盖层上，不改系统光标；程序没了，盖层跟着没，指针自然恢复。
         [DllImport("user32.dll")] static extern IntPtr CreateCursor(IntPtr inst, int hotX, int hotY, int w, int h, byte[] and, byte[] xor);
@@ -59,13 +60,13 @@ namespace CodexAwaySteer
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            if (string.IsNullOrEmpty(QuietText) || QuietHidden) return;
+            if (string.IsNullOrEmpty(QuietText) || QuietHidden || QuietK <= 0) return;
             var g = e.Graphics;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             using (var f = new Font("Microsoft YaHei UI", 11f * Scale, FontStyle.Regular, GraphicsUnit.Pixel))
             {
                 var box = new RectangleF(ClientSize.Width * QuietOffset.X, ClientSize.Height * (0.5f + QuietOffset.Y) - 20 * Scale, ClientSize.Width, 40 * Scale);
-                Draw.Text(g, QuietText, f, Color.FromArgb(78, 84, 94), box, StringAlignment.Center);
+                Draw.Text(g, QuietText, f, Color.FromArgb((int)(255 * QuietK), 78, 84, 94), box, StringAlignment.Center);
             }
         }
 
@@ -587,11 +588,15 @@ namespace CodexAwaySteer
         Catcher primary;
 
         // 暗屏：安静时 95% 黑，唤醒后 62% 黑。蓝光：盖子几乎全透明（只为挡点击）。
-        const double DarkQuiet = 0.95, DarkAwake = 0.62, GlowCover = 1 / 255.0 + 0.001;
+        const double DarkQuiet = 0.95, DarkAwake = 0.62, DarkNight = 254 / 255.0, GlowCover = 1 / 255.0 + 0.001;
         const double Breathe = 2.9; // 呼吸一轮的秒数，照参考设计
 
         public event Action<int> PinKey;
         readonly PinGate pin;
+
+        // 睡觉时段：暗屏全黑，不显示额度和小字，动鼠标照样出面板。差一点不到全不透明，免得下面的程序以为自己被完全挡住。
+        public bool Night;
+        float nightK = -1;
 
         public LockScreen(LockStyle style, string keyHint, PinGate pin)
         {
@@ -696,6 +701,8 @@ namespace CodexAwaySteer
             stripViews = views;
             UpdateQuiet();
         }
+        internal double Cover { get { return primary.Opacity; } }
+        internal float QuietK { get { return primary.QuietK; } }
         internal QuotaStrip Strip { get { return strip; } }
 
         public void Wake()
@@ -796,11 +803,14 @@ namespace CodexAwaySteer
             panel.Tick();
             UpdatePointer();
             // 解锁面板在就让开，等它收完再回来
-            if (strip != null) strip.Step(!leaving && !panel.Visible01 && awake < 0.5f && enter >= 1, dt);
+            if (strip != null) strip.Step(!Night && !leaving && !panel.Visible01 && awake < 0.5f && enter >= 1, dt);
 
             if (Style == LockStyle.Dark)
             {
-                double op = (DarkQuiet + (DarkAwake - DarkQuiet) * Draw.Ease(awake)) * vis;
+                float nk = nightK < 0 ? (Night ? 1 : 0) : Kit.Toward(nightK, Night ? 1 : 0, dt / 2f); // 到点了用 2 秒慢慢变
+                if (nk != nightK) { nightK = nk; primary.QuietK = 1 - nk; primary.Invalidate(); }
+                double quiet = DarkQuiet + (DarkNight - DarkQuiet) * nk;
+                double op = (quiet + (DarkAwake - quiet) * Draw.Ease(awake)) * vis;
                 foreach (var c in catchers) if (Math.Abs(c.Opacity - op) > 0.002) c.Opacity = op;
             }
             else

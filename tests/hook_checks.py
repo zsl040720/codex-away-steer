@@ -137,8 +137,49 @@ check(send(reply_to="m1", text="x") == (0, "") and send(to=7, text="x") == (0, "
 check(send(tool="mcp__other__send_message", to=OLD, text="x") == (0, ""), "别的工具：不输出")
 state()
 check(moved(send(to=OLD, text="x"), to=NEW, text="x"), "托管中也一样改")
+
+
+# Codex：同一套规则，输出多带一个 allow（Codex 规定改参数必须有）
+def cx(tool="mcp__agent_hud__send_message", event="PreToolUse", **inp):
+    return run("codex", {"hook_event_name": event, "tool_name": tool, "tool_input": inp, "turn_id": "t"})
+
+
+code, out = cx(to=OLD, text="正文哨兵")
+check(code == 0 and json.loads(out) == {"hookSpecificOutput": {
+    "hookEventName": "PreToolUse", "updatedInput": {"to": NEW, "text": "正文哨兵"}, "permissionDecision": "allow"}},
+      "Codex：旧编号换成现在用的，正文原样")
+check("正文" not in open(RLOG, encoding="utf-8").read(), "Codex：记录里没有正文")
+check(cx(to=NEW, text="x") == (0, "") and cx(to=OTHER, text="x") == (0, "") and cx(to="没这个人", text="x") == (0, "") and
+      cx(reply_to="m", text="x") == (0, ""), "Codex：当前编号、别的收件人、不认识的、没写 to：不输出")
+check(cx(tool="Bash", command="x") == (0, "") and cx(tool="mcp__other__send_message", to=OLD) == (0, "") and
+      cx(tool="AskUserQuestion", to=OLD) == (0, "") and cx(event="UserPromptSubmit", tool="") == (0, ""),
+      "Codex：别的工具和事件一律不管，托管中也不管")
+END = b'{"type":"cost-state","sessionId":"x"}\n'
+
+
+def both(to, want):
+    """Claude 和 Codex 两种写法都要改到 want；want 为空表示不改"""
+    a, b = send(to=to, text="x"), cx(to=to, text="x")
+    if not want:
+        return a == b == (0, "")
+    return moved(a, to=want, text="x") and json.loads(b[1])["hookSpecificOutput"]["updatedInput"]["to"] == want
+
+
+session(THIRD, NAME, 70, after=END)
+session(NEW, NAME, 17)
+check(both(THIRD, NEW) and both(OLD, NEW), "一分钟内连换两次编号（差 53 秒）：送给最近的")
+session(THIRD, NAME, 2, after=END)
+session(NEW, NAME, 10)
+check(both(NEW, "") and both(THIRD, NEW), "旧的关掉时又写了一笔、反而更新：不会改到关掉的那个")
 session(THIRD, NAME, 20)
-check(send(to=OLD, text="x") == (0, ""), "两个都刚用过，分不清：不输出")
+session(NEW, NAME, 5)
+check(both(OLD, NEW) and both(THIRD, NEW) and both(NEW, ""), "两个都开着：送给最近活动的")
+session(THIRD, NAME, 20, after=END)
+session(NEW, NAME, 5, after=END)
+check(both(OLD, NEW), "两个都关了：送给最近活动的")
+session(THIRD, NAME, 20, after=b"{bad")
+session(NEW, NAME, 5)
+check(both(THIRD, NEW), "末行写到一半读不懂：当作没关，不出错")
 session(THIRD, "改过名了", 0, before=json.dumps({"type": "custom-title", "customTitle": NAME}).encode() + b"\n")
 check(moved(send(to=OLD, text="x"), to=NEW, text="x"), "改过名的按最后一个标题算")
 session(THIRD, "别的", 0, after=json.dumps({"type": "user", "message": '{"type":"custom-title","customTitle":"%s"}' % NAME},
@@ -156,6 +197,45 @@ os.makedirs(os.path.join(PROJ, "p", NEW + ".jsonl"))
 check(send(to=OLD, text="x") == (0, ""), "记录文件读不了：不输出")
 with open(REDIR, "w") as f:
     f.write("{坏")
-check(send(to=OLD, text="x") == (0, ""), "配置坏了：不输出")
+check(send(to=OLD, text="x") == (0, "") and cx(to=OLD, text="x") == (0, ""), "配置坏了：不输出")
+
+# 装进 Codex：只加自己一条
+home, local = os.path.join(tmp, "codex"), os.path.join(tmp, "local")
+os.makedirs(home)
+os.makedirs(os.path.join(local, "CodexAwaySteer"))
+hj, rj = os.path.join(home, "hooks.json"), os.path.join(local, "CodexAwaySteer", "hud-redirect.json")
+before = {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "别人的.cmd", "timeout": 3}]}],
+                    "Stop": [{"hooks": [{"type": "command", "command": "a"}]}]}}
+for path, data in ((hj, before), (rj, {"names": ["原来的"]})):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+with open(os.path.join(home, "config.toml"), "w") as f:
+    f.write("x=1")
+
+
+def setup(*args):
+    script = os.path.join(os.path.dirname(HOOK), "install_codex_hooks.py")
+    return subprocess.run([sys.executable, "-I", script, *args, "--home", home],
+                          env=dict(os.environ, LOCALAPPDATA=local), capture_output=True).returncode
+
+
+def load(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+check(setup(NAME) == 0 and setup(NAME) == 0, "Codex 安装：能装，重复装不出错")
+now = load(hj)["hooks"]
+mine = now["PreToolUse"][1]
+check(now["Stop"] == before["hooks"]["Stop"] and now["PreToolUse"][0] == before["hooks"]["PreToolUse"][0] and
+      len(now["PreToolUse"]) == 2 and mine["matcher"] == "^mcp__agent[-_]hud__send_message$" and
+      mine["hooks"][0]["command"].endswith(" codex; exit 0"), "Codex 安装：只在末尾加一条，别人的不动")
+check(load(rj) == {"names": ["原来的", NAME]} and open(os.path.join(home, "config.toml")).read() == "x=1",
+      "Codex 安装：名字只追加，config.toml 不改")
+saved = [x for x in os.listdir(home) if ".away-backup-" in x]
+check(sum(x.startswith("hooks.json") for x in saved) == 2 and sum(x.startswith("config.toml") for x in saved) == 2,
+      "Codex 安装：两个文件都先备份")
+check(setup("--remove") == 0 and load(hj) == before, "Codex 卸载：和装之前一样")
+check(setup() != 0 and load(hj) == before, "Codex 安装：没写名字就不动")
 print("hook checks: %d passed" % passed)
 print("TMP " + tmp)
