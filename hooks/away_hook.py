@@ -3,6 +3,7 @@
 用法
   钩子：python -I away_hook.py hook        从标准输入读 Claude Code 的钩子 JSON
   钩子：python -I away_hook.py codex       给 Codex 用，只改收件地址，别的都不管
+  插件：python -I away_hook.py dsh         给 DeepSeek Harness 的插件用（dsh/away-steer.mjs）：要拦就输出 {"deny": 理由}
   记录：python -I away_hook.py record      从标准输入读一条记录（JSON）
 
 底线
@@ -13,12 +14,17 @@
 改收件地址（可选，和托管无关）
   同名对话换了编号后，经 Agent HUD 发往旧编号的消息会送不到。hud-redirect.json 里写了名字
   （{"names": ["对话名"]}）才起作用：把旧编号或名字换成同名对话里最近在用的那个。
+  对话改过名的，再写 "renamed": {"旧名字": "新名字"}，发往旧名字那些编号的也会转到新的。
   只改 to 一项，权限照旧；拿不准或出错就原样放行。
+  DeepSeek Harness 不能改参数，所以拦一次、告诉它新编号，由它重发；它在命令行里用
+  orca agent send 也管：旧编号已经不在 Orca 里、同名对话又正好只有一个时才拦。
 """
 import datetime
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 
@@ -29,6 +35,9 @@ REDIRECT = os.environ.get("AWAY_REDIRECT_FILE") or os.path.join(ROOT, "hud-redir
 REDIRECT_LOG = os.environ.get("AWAY_REDIRECT_LOG") or os.path.join(ROOT, "logs", "redirect.log")
 PROJECTS = os.environ.get("AWAY_PROJECTS_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "projects")
 SEND_TOOLS = ("mcp__agent-hud__send_message", "mcp__agent_hud__send_message")  # Claude 和 Codex 的写法
+ORCA_TITLES = os.environ.get("AWAY_ORCA_TITLES") or os.path.join(ROOT, "orca-titles.json")
+ORCA_SEND = re.compile(r"(?:^|[\n;&|({])\s*(?:&\s*)?[\"']?(?:[^\s\"']*[\\/])?orca(?:\.exe|\.cmd)?[\"']?\s+agent\s+send\s+"
+                       r"(?:--id[ =])?[\"']?((?:orca_session_id:)?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))\b", re.I)
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 TAIL_BYTES = 16 * 1024 * 1024  # 标题会反复写进记录，从尾部往前最多找这么多
 TIE_SECONDS = 60  # 同名对话的活动时间差不到这么多，就算并列：旧的关掉时也会写一笔，不能只看谁更新
@@ -62,6 +71,11 @@ RULES = (
     f"2. 必须用户亲手做的，不要做，记一条 pending，先做别的不依赖它的事。这些包括：{MUST_BE_USER}。\n"
     "3. 托管不算任何授权。权限确认照旧等用户来点。\n"
     + RECORD_HOWTO
+)
+
+DSH_HOWTO = (
+    "记录方法：每个选择或待办调用一次 away_record 工具。kind 填 chosen（已代选）或 "
+    "pending（必须用户亲手做，先挂起）。不要写密钥、账号、卡密或消息正文。"
 )
 
 PLAN_RULES = (
@@ -156,18 +170,21 @@ def closed(path):
         return False
 
 
-def redirect(tool_input, codex=False):
-    to = tool_input.get("to")
+def current_id(to):
+    """该改成哪个编号；不用改、拿不准时返回 None"""
     if not isinstance(to, str) or not to or not os.path.exists(REDIRECT):
-        return
+        return None
     with open(REDIRECT, encoding="utf-8-sig") as f:
-        names = json.load(f)["names"]
+        conf = json.load(f)
+    names, renamed = conf["names"], conf.get("renamed")
     if not isinstance(names, list):
-        return
+        return None
     known = sessions()
-    name = to if to in names else title_of(known[to][1]) if to in known else None
+    name = title_of(known[to][1]) if to in known else to
+    if isinstance(renamed, dict) and isinstance(name, str):
+        name = renamed.get(name, name)  # 对话改过名：旧名字按新名字找
     if not isinstance(name, str) or name not in names:
-        return
+        return None
     same = []
     for sid, (at, path) in sorted(known.items(), key=lambda x: -x[1][0]):
         if same and same[0][1] - at >= TIE_SECONDS:
@@ -175,23 +192,102 @@ def redirect(tool_input, codex=False):
         if title_of(path) == name:
             same.append((sid, at, path))
     if not same:
-        return
+        return None
     current = same[0]  # 最近活动的
     if len(same) > 1:  # 并列时先跳过已经关掉的；都关了或都开着，还是选最近活动的
         current = next((x for x in same if not closed(x[2])), current)
     if current[0] == to:
-        return
-    out = {"hookEventName": "PreToolUse", "updatedInput": dict(tool_input, to=current[0])}
-    if codex:
-        out["permissionDecision"] = "allow"
-    sys.stdout.write(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
+        return None
+    log_redirect(to if to in known else "（按名字）", current[0])
+    return current[0]
+
+
+def log_redirect(old, new):
     try:
         os.makedirs(os.path.dirname(REDIRECT_LOG), exist_ok=True)
         with open(REDIRECT_LOG, "a", encoding="utf-8", newline="\n") as f:
-            f.write("%s  改收件地址：%s -> %s\n" % (datetime.datetime.now().isoformat(" ", "seconds"),
-                                              to if to in known else "（按名字）", current[0]))
+            f.write("%s  改收件地址：%s -> %s\n" % (datetime.datetime.now().isoformat(" ", "seconds"), old, new))
     except OSError:
         pass  # 记不了不影响改地址
+
+
+def redirect(tool_input, codex=False):
+    new = current_id(tool_input.get("to"))
+    if new is None:
+        return
+    out = {"hookEventName": "PreToolUse", "updatedInput": dict(tool_input, to=new)}
+    if codex:
+        out["permissionDecision"] = "allow"
+    sys.stdout.write(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
+
+
+def orca_agents():
+    """Orca 里眼下的对话 {编号: 标题}；列不全或出错返回 None"""
+    exe = os.environ.get("AWAY_ORCA") or shutil.which("orca") or os.path.join(
+        os.environ.get("LOCALAPPDATA", ""), "Programs", "orca", "resources", "bin", "orca.exe")
+    p = subprocess.run([exe, "agent", "list", "--json"], capture_output=True, timeout=5,
+                       stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    data = json.loads(p.stdout.decode("utf-8"))
+    if data.get("ok") is not True or data["result"].get("truncated"):
+        return None
+    return {str(a["orcaSessionId"]).lower(): str(a.get("title") or "") for a in data["result"]["agents"]}
+
+
+def orca_check(command):
+    """命令里发往旧编号时返回提醒；顺手记下编号对应的标题，换了编号才认得出旧的。"""
+    if re.search(r"--(?:environment|pairing-code)\b", command):
+        return None  # 发往别的电脑，这里的列表管不着
+    now = orca_agents()
+    if not now:
+        return None
+    try:
+        with open(ORCA_TITLES, encoding="utf-8") as f:
+            seen = json.load(f)
+        if not isinstance(seen, dict):
+            seen = {}
+    except (OSError, ValueError):
+        seen = {}
+    merged = {k: v for k, v in seen.items() if k not in now}
+    merged.update((k, v) for k, v in now.items() if v)
+    merged = dict(list(merged.items())[-300:])
+    if merged != seen:
+        try:
+            tmp = "%s.%d.tmp" % (ORCA_TITLES, os.getpid())
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(merged, f, ensure_ascii=False)
+            os.replace(tmp, ORCA_TITLES)
+        except OSError:
+            pass
+    for m in ORCA_SEND.finditer(command):
+        old = m.group(2).lower()
+        title = merged.get(old)
+        same = [k for k, v in now.items() if v == title] if title and old not in now else []
+        if len(same) == 1:
+            log_redirect("Orca " + old, same[0])
+            return ("这条命令没有执行。「%s」换了编号：%s 已经不在 Orca 里，现在是 %s。"
+                    "把编号换成新的，其余不变，再发一次。" % (title, old, same[0]))
+    return None
+
+
+def run_dsh():
+    data = json.load(sys.stdin)
+    tool, tool_input = data.get("tool"), data.get("input")
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+    reason = None
+    if tool in SEND_TOOLS:
+        new = current_id(tool_input.get("to"))
+        if new:
+            reason = ("这条消息没有发出。收件对话换了编号，现在是 %s。"
+                      "把 to 换成它，其余不变，再发一次。" % new)
+    elif tool in ("pwsh", "bash"):
+        reason = orca_check(str(tool_input.get("command") or ""))
+    elif hosting() is not None:
+        rules = {"ask_user_question": RULES, "exit_plan_mode": PLAN_RULES}.get(tool)
+        reason = rules and rules.replace(RECORD_HOWTO, DSH_HOWTO)
+    if reason:
+        sys.stdout.write(json.dumps({"deny": reason}, ensure_ascii=False))
+    return 0
 
 
 def run_hook(codex=False):
@@ -286,6 +382,8 @@ def main():
     try:
         if mode == "record":
             return run_record()
+        if mode == "dsh":
+            return run_dsh()
         return run_hook(mode == "codex")
     except Exception:
         # 钩子出错一律放行：不输出任何东西

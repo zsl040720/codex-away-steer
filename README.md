@@ -145,7 +145,7 @@ python -I .\hooks\install_claude_hooks.py --remove
 python -I .\hooks\install_claude_hooks.py --redirect 对话名
 ```
 
-它和托管开没开无关，只改收件人，不改正文，也不替你放行权限。一分钟内有几个同名对话都用过时，先跳过已经关掉的，再选最近用的。找不到或出错时，消息照原样发出。每改一次，在 `%LOCALAPPDATA%\CodexAwaySteer\logs\redirect.log` 记一行编号。想关掉，删除 `%LOCALAPPDATA%\CodexAwaySteer\hud-redirect.json` 即可。
+它和托管开没开无关，只改收件人，不改正文，也不替你放行权限。一分钟内有几个同名对话都用过时，先跳过已经关掉的，再选最近用的。找不到或出错时，消息照原样发出。每改一次，在 `%LOCALAPPDATA%\CodexAwaySteer\logs\redirect.log` 记一行编号。对话改了名字的，在 `hud-redirect.json` 里把 `names` 换成新名字，再加一项 `"renamed": {"旧名字": "新名字"}`，发往旧名字那些编号的也会转过去。想关掉，删除 `%LOCALAPPDATA%\CodexAwaySteer\hud-redirect.json` 即可。
 
 Codex 也能装同一套规则（Codex CLI 0.180.0 上验证过）：
 
@@ -155,6 +155,20 @@ python -I .\hooks\install_codex_hooks.py --remove
 ```
 
 它只在 Codex 的 `hooks.json` 末尾加一条，改之前先备份。装好后要你自己在 Codex 里输入 `/hooks`，看过并信任指向 `away_hook.py` 的那一条，它才会运行。Codex 原来要你批准的调用，照样要批准。从 Orca 里开的 Codex 用的是 Orca 同步过去的副本，要等 Orca 同步后才看得到这一条。
+
+DeepSeek Harness 也能装（在 0.4.0-rc.1 自带的工具流程上测过）：
+
+```powershell
+python -I .\hooks\install_dsh.py 对话名
+python -I .\hooks\install_dsh.py --remove
+```
+
+对话名可以不写，写了才会检查 Agent HUD 的收件编号。它只在 `~/.dsh/cordis.patch.yml` 末尾加一段带标记的配置，改之前先备份，重开 DeepSeek Harness 后生效。装上以后：
+
+- 托管时，它的普通提问和计划确认会被拦下，让它自己定或先挂起，并记进同一份记录。权限确认不碰。开着「只当屏保」时不算托管，照常提问。
+- 多两个小工具：`away_status` 查你在不在，`away_record` 记下替你做的选择和等你回来做的事。
+- 往旧编号发消息时会拦一次，告诉它新编号，由它重发；DeepSeek Harness 不允许插件改参数，所以不能悄悄换掉。Agent HUD 和 `orca agent send` 都管。Orca 要先见过旧编号对应的名字才认得出来。
+- 出错、超时、拿不准，一律照常放行。
 
 ## 它会碰什么、不会碰什么
 

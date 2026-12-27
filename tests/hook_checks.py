@@ -237,5 +237,31 @@ check(sum(x.startswith("hooks.json") for x in saved) == 2 and sum(x.startswith("
       "Codex 安装：两个文件都先备份")
 check(setup("--remove") == 0 and load(hj) == before, "Codex 卸载：和装之前一样")
 check(setup() != 0 and load(hj) == before, "Codex 安装：没写名字就不动")
+# 对话改过名
+os.rmdir(os.path.join(PROJ, "p", NEW + ".jsonl"))  # 前面故意放的坏记录
+NEWN, A, B = "新名（旧名）", "aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa-0000-4000-8000-000000000002"
+os.makedirs(os.path.join(PROJ, "renamed"), exist_ok=True)
+for sid, title, ago in ((A, "旧名", 50000), (B, NEWN, 40000)):
+    f = os.path.join(PROJ, "renamed", sid + ".jsonl")
+    with open(f, "w", encoding="utf-8") as h:
+        h.write(json.dumps({"type": "custom-title", "customTitle": title}, ensure_ascii=False) + "\n")
+    os.utime(f, (time.time() - ago,) * 2)
+
+
+def renamed_to(to, conf):
+    with open(REDIR, "w", encoding="utf-8") as h:
+        json.dump(conf, h, ensure_ascii=False)
+    out = run("hook", {"hook_event_name": "PreToolUse", "tool_name": "mcp__agent-hud__send_message",
+                       "tool_input": {"to": to, "text": "x"}})[1]
+    return json.loads(out)["hookSpecificOutput"]["updatedInput"]["to"] if out else None
+
+
+both = {"names": [NEWN], "renamed": {"旧名": NEWN}}
+check(renamed_to(A, both) == B, "改过名：旧名字的编号转到新名字的对话")
+check(renamed_to("旧名", both) == B and renamed_to(NEWN, both) == B, "改过名：直接写旧名字、新名字都行")
+check(renamed_to(B, both) is None, "改过名：现在的编号不动")
+check(renamed_to(A, {"names": [NEWN]}) is None, "没写改名：旧名字的编号不管")
+check(renamed_to(A, {"names": [NEWN], "renamed": ["坏的"]}) is None, "改名写坏了：照原样发")
+
 print("hook checks: %d passed" % passed)
 print("TMP " + tmp)
